@@ -909,6 +909,8 @@ class Companion:
 
 
 APP = None
+LAST_HIT = [time.monotonic()]   # last request from the page: the window is open while it keeps polling
+IDLE_QUIT = 180                 # s without the page polling -> window closed -> quit (minimized pages still poll ~1/min)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -927,6 +929,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        LAST_HIT[0] = time.monotonic()
         u = urllib.parse.urlparse(self.path)
         if u.path == "/api/version":
             w = max(os.path.getmtime(os.path.join(WEB, f)) for f in os.listdir(WEB))
@@ -955,6 +958,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, "not found", "text/plain")
 
     def do_POST(self):
+        LAST_HIT[0] = time.monotonic()
         origin = self.headers.get("Origin", "")
         if origin and origin not in (f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}"):
             return self._send(403, {"error": "forbidden"})
@@ -1053,10 +1057,16 @@ def main():
     APP.add_log(f"Started v{version}. Data: {DATA} · Filters: {POE_DIR} · League: {SETTINGS.get('league')}")
     proc = open_window(url)
     if proc:
-        def wait():
-            proc.wait()
-            root.after(0, root.quit)   # window closed -> quit (capture, hotkeys and popup go with it)
-        threading.Thread(target=wait, daemon=True).start()
+        # Don't watch the Edge process: Edge often keeps running in the background and hands our window to that
+        # process, so ours exits at once. Instead quit when the page stops polling (window closed).
+        def watchdog():
+            while True:
+                time.sleep(15)
+                if time.monotonic() - LAST_HIT[0] > IDLE_QUIT:
+                    APP.add_log("Dashboard window closed: quitting")
+                    root.after(0, root.quit)
+                    return
+        threading.Thread(target=watchdog, daemon=True).start()
     else:
         # no Edge: keep a small window so there is a way to quit
         w = tk.Toplevel(root)
