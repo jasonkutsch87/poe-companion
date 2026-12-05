@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="40%" r="70%">
+      <stop offset="0" stop-color="#2a2118"/>
+      <stop offset="1" stop-color="#0d0a07"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f3d58e"/>
+      <stop offset="0.5" stop-color="#c8a35a"/>
+      <stop offset="1" stop-color="#7a5a26"/>
+    </linearGradient>
+    <radialGradient id="gem" cx="42%" cy="35%" r="70%">
+      <stop offset="0" stop-color="#ffd9a0"/>
+      <stop offset="0.35" stop-color="#ff7a2a"/>
+      <stop offset="0.75" stop-color="#b3200e"/>
+      <stop offset="1" stop-color="#4a0905"/>
+    </radialGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#ff8a3a" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#ff8a3a" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="48" fill="url(#bg)" stroke="#3a3127" stroke-width="4"/>
+  <circle cx="128" cy="128" r="96" fill="url(#glow)"/>
+  <!-- rune ring -->
+  <circle cx="128" cy="128" r="84" fill="none" stroke="url(#gold)" stroke-width="10"/>
+  <circle cx="128" cy="128" r="70" fill="none" stroke="#c8a35a" stroke-opacity=".45" stroke-width="3" stroke-dasharray="6 9"/>
+  <!-- four compass points -->
+  <g fill="url(#gold)">
+    <path d="M128 20 L140 50 L128 44 L116 50 Z"/>
+    <path d="M128 236 L116 206 L128 212 L140 206 Z"/>
+    <path d="M20 128 L50 116 L44 128 L50 140 Z"/>
+    <path d="M236 128 L206 140 L212 128 L206 116 Z"/>
+  </g>
+  <!-- faceted gem -->
+  <path d="M128 72 L172 112 L128 188 L84 112 Z" fill="url(#gem)" stroke="#f3d58e" stroke-width="5" stroke-linejoin="round"/>
+  <path d="M84 112 L172 112 M128 72 L108 112 L128 188 L148 112 Z" fill="none" stroke="#ffd9a0" stroke-opacity=".55" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M112 86 L124 80 L110 104 Z" fill="#fff" fill-opacity=".7"/>
+</svg>

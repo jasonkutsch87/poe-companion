@@ -1,0 +1,16 @@
+# Allow-list: this folder is a private PoE workspace (notes, characters, captures). Only the app is published.
+# Everything is ignored unless let through below. Never `git add -f` anything else.
+/*
+!/.gitignore
+!/.github/
+!/companion/
+/companion/backup/
+/companion/win/build/
+/companion/win/dist/
+/companion/win/build_exe.sh
+!/tools/
+/tools/*
+!/tools/poe_price.py
+!/tools/filter_build.py
+__pycache__/
+*.pyc

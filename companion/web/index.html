@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PoE Companion</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+</head>
+<body>
+<div class="top">
+<header>
+  <h1>PoE Companion</h1>
+  <div id="capture" class="capture" title="Toggle item capture (Ctrl+Shift+F9)"><span class="dot"></span><span id="capture-label">Capture off</span></div>
+  <button id="shot" title="Screenshot the monitor under your mouse (Ctrl+Shift+F10)">📷 Screenshot</button>
+  <div class="hint" id="hotkeys"></div>
+  <div class="spacer"></div>
+  <div class="busy" id="busy"></div>
+</header>
+<nav>
+  <button data-tab="items" class="active">Items<span class="count" id="n-items">0</span></button>
+  <button data-tab="board">Claude's board<span class="count" id="n-board">0</span></button>
+  <button data-tab="chars">Characters</button>
+  <button data-tab="filter">Loot filter<span class="count warn" id="n-filter" style="display:none"></span></button>
+  <button data-tab="overlay">Overlay</button>
+  <button data-tab="log">Activity</button>
+</nav>
+</div>
+<main id="main"></main>
+<div id="lightbox"><img alt=""></div>
+<script src="app.js"></script>
+</body>
+</html>
