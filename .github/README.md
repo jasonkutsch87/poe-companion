@@ -6,9 +6,10 @@ Nothing here talks to GGG's servers or reads game memory: it only watches the cl
 
 ## Windows
 
-1. Download **PoE-Companion.zip** from the [latest release](../../releases/latest) and unzip it somewhere permanent (e.g. `Documents\PoE Companion`).
-2. Double-click **PoE Companion.bat** (tip: right-click → Send to → Desktop to make a shortcut).
-3. Set PoE to **Windowed Fullscreen** so the price popup can show over the game.
+1. Download **PoE-Companion-Setup.exe** from the [latest release](../../releases/latest) and run it. It installs for your user only (no admin), adds Start Menu + desktop shortcuts and an uninstaller. Windows may say "unknown publisher" the first time (More info → Run anyway): it isn't code-signed.
+2. Set PoE to **Windowed Fullscreen** so the price popup can show over the game.
+
+No installer wanted? **PoE-Companion.zip** is the same app: unzip it somewhere permanent and run `PoE Companion.bat`.
 
 It updates itself: every start checks this repo's latest release and swaps in the new version (your settings, captures and filter rules in `%LOCALAPPDATA%\PoE Companion` are kept). The zip contains the official, signed Python 3.12 from python.org plus plain `.py` files, no packed .exe.
 

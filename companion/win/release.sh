@@ -14,7 +14,8 @@ git add -A
 git commit -q -m "v$new: $notes" || true
 git push -q
 companion/win/build_zip.sh >/dev/null
-gh release create "v$new" companion/win/dist/app.zip companion/win/dist/PoE-Companion.zip --title "v$new" --notes "$notes"
+companion/win/build_installer.sh >/dev/null 2>&1
+gh release create "v$new" companion/win/dist/PoE-Companion-Setup.exe companion/win/dist/app.zip companion/win/dist/PoE-Companion.zip --title "v$new" --notes "$notes"
 echo "Released v$new (was $old)"
 echo; echo "--- who's using it (if strangers show up here, consider a Linux download) ---"
 companion/win/repo_stats.sh || true
