@@ -16,3 +16,5 @@ git push -q
 companion/win/build_zip.sh >/dev/null
 gh release create "v$new" companion/win/dist/app.zip companion/win/dist/PoE-Companion.zip --title "v$new" --notes "$notes"
 echo "Released v$new (was $old)"
+echo; echo "--- who's using it (if strangers show up here, consider a Linux download) ---"
+companion/win/repo_stats.sh || true
