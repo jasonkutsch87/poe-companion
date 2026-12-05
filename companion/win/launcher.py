@@ -35,7 +35,7 @@ def vtuple(v):
     return tuple(int(x) if x.isdigit() else 0 for x in v.lstrip("v").split("."))
 
 
-def already_running(port=8787):
+def already_running(port=int(os.environ.get("COMPANION_PORT") or 8787)):
     with socket.socket() as s:
         s.settimeout(0.3)
         return s.connect_ex(("127.0.0.1", port)) == 0
@@ -50,6 +50,7 @@ def get(url, timeout):
 def update():
     """Returns the new version string if it updated, else None."""
     if already_running():   # files in use: the running copy just opens another window
+        log("already running: no update check")
         return None
     have = version_of(APP)
     rel = json.loads(get(f"https://api.github.com/repos/{REPO}/releases/latest", 5))
