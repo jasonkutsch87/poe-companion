@@ -4,6 +4,10 @@ A small Path of Exile 1 helper: **Ctrl+C an item in game → instant price popup
 
 Nothing here talks to GGG's servers or reads game memory: it only watches the clipboard (what PoE puts there when you press Ctrl+C on an item) and asks poe.ninja for prices (cached 30 min).
 
+It also goes online for its own updates (GitHub) and, in the next release and only if you choose them, for a NeverSink filter (GitHub) and an AI chat with your own key.
+
+**This product isn't affiliated with or endorsed by Grinding Gear Games in any way.**
+
 ## Windows
 
 1. Download **PoE-Companion-Setup.exe** from the [latest release](../../releases/latest) and run it. It installs for your user only (no admin), adds Start Menu + desktop shortcuts and an uninstaller. Windows may say "unknown publisher" the first time (More info → Run anyway): it isn't code-signed.
@@ -22,6 +26,8 @@ It updates itself: every start checks this repo's latest release and swaps in th
 
 **Items** tab: one group per run, sorted by value (KEEP / MID / JUNK), quantities, league picker. Prices marked ≈ are approximate (closest variant, item base, or the range of uniques for an unidentified one).
 **Loot filter** tab: pick a base filter, tighten/loosen it per category, add hide/show rules (🚫 on any captured item); writes `PoE Companion.filter` next to your filters.
+
+**Characters** tab (in the source, coming in the next release): gear, stats and passive tree of builds you saved in [Path of Building](https://pathofbuilding.community). The app only reads the files, and updates when you save the build again.
 
 ## Linux
 

@@ -19,7 +19,7 @@ cp -r "$PY" "$OUT/python"
   find . -name __pycache__ -type d -prune -exec rm -rf {} + )
 
 # The app: same web page as the Linux companion, plus the two tools it imports
-cp companion_win.py bases.json icon.ico ../VERSION "$OUT/app/"
+cp companion_win.py ai_chat.py setup_scan.py bases.json icon.ico ../VERSION ../char_tree.py ../pob_save.py ../tree_data.json.gz "$OUT/app/"
 cp -r ../web "$OUT/app/web"
 cp ../../tools/poe_price.py ../../tools/filter_build.py "$OUT/app/tools/"
 cp launcher.py "$OUT/"
@@ -27,6 +27,8 @@ cp launcher.py "$OUT/"
 # Launcher: pythonw = no console window; launcher.py updates app\ from GitHub, then starts it
 printf '@echo off\r\nstart "" "%%~dp0python\\pythonw.exe" "%%~dp0launcher.py"\r\n' > "$OUT/PoE Companion.bat"
 printf 'PoE Companion\r\n=============\r\n\r\nDouble-click "PoE Companion.bat" to start it.\r\nTip: right-click it > Send to > Desktop (create shortcut).\r\nIt updates itself: each start checks GitHub for a new version (just close and reopen it).\r\n\r\nHotkeys (work while PoE has focus):\r\n  Ctrl+Shift+F9   capture on/off\r\n  Ctrl+Shift+F8   new run (shows the last run'"'"'s total)\r\n  Ctrl+Shift+F10  screenshot\r\n\r\nPoE must be in Windowed Fullscreen for the price popup to show over the game.\r\nYour data and settings live in %%LOCALAPPDATA%%\\PoE Companion (kept across updates).\r\n' > "$OUT/README.txt"
+
+[ -n "$STAGE_ONLY" ] && exit 0   # test_fresh.sh only needs the folder, not the zips
 
 mkdir -p dist && rm -f dist/PoE-Companion.zip dist/app.zip
 ( cd build/zip && zip -qr9 ../../dist/PoE-Companion.zip "PoE Companion" )

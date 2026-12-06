@@ -75,7 +75,7 @@ function renderItems() {
     <span class="spacer"></span>
     <label class="hint" title="Which economy poe.ninja prices come from">League <select data-league>${[...new Set([...(S.leagues || []), S.league].filter(Boolean))].map(l => `<option ${l === S.league ? "selected" : ""}>${esc(l)}</option>`).join("")}<option value="__other">Other…</option></select></label>
     <button data-view title="Switch between cards and a compact list">${itemView === "list" ? "▦ Cards" : "☰ List"}</button></div>`;
-  if (!S.items.length) return tools + `<div class="empty"><b>No items yet.</b><br><br>Turn on <b>Capture</b>, then hover items in game and press <b>Ctrl+C</b>.<br>Press <b>▶ New run</b>${hk ? ` (<kbd>${esc(key(hk))}</kbd>)` : ""} between maps: each run gets its own group and total.</div>`;
+  if (!S.items.length) return tools + `<div class="empty"><b>No items yet.</b><br><br>${S.capture ? "Capture is on: hover" : "Turn on <b>Capture</b>, then hover"} items in game and press <b>Ctrl+C</b>.<br>Press <b>▶ New run</b>${hk ? ` (<kbd>${esc(key(hk))}</kbd>)` : ""} between maps: each run gets its own group and total.</div>`;
 
   // groups: this session's runs (newest first), then everything else (kept / older)
   const ids = new Set(runs.map(r => r.id)), groups = runs.slice().reverse().map(r => ({ r, items: [] })), other = { r: null, items: [] };
@@ -341,6 +341,7 @@ function renderFilter() {
   const F = S.filter || {};
   loadMeta();
   if (F.error) return `<div class="empty">Filter config problem: ${esc(F.error)}</div>`;
+  if (!F.base && S.setup) return `<div class="empty"><b>No loot filter chosen yet.</b><br><br>Start from a filter you already use, or download NeverSink's.<br><br><button class="primary" data-setupopen="filter">Choose a filter</button></div>`;
   const q = (($('[data-keep="fsearch"]') || {}).value || "").toLowerCase().trim();
   const rules = (F.rules || []).filter(r => !q || JSON.stringify([r.conds, r.note, r.tag, ((F.previews || {})[r.id] || {}).bases]).toLowerCase().includes(q));
   const sugg = rules.filter(r => r.state === "suggested"), main = rules.filter(r => r.state !== "suggested" && r.kind !== "tiers" && r.kind !== "stack");
@@ -350,7 +351,8 @@ function renderFilter() {
   return `<div class="fbar card"><div class="fbar-l">
         <div class="fout">📜 <b>${esc((F.output || "").split(/[\\/]/).pop())}</b> ${status}</div>
         <div class="hint">Base: <select data-fbase>${(F.bases || []).map(b => `<option value="${esc(b.path)}" ${b.path === F.base ? "selected" : ""}>${esc(b.name)}${b.kind === "saved" ? "" : " · " + b.kind}</option>`).join("")}
-          ${(F.bases || []).some(b => b.path === F.base) ? "" : `<option selected>${esc(F.base)}</option>`}</select> · kept as-is (styles, sounds, tiers); ${on} rules on top</div></div>
+          ${(F.bases || []).some(b => b.path === F.base) ? "" : `<option selected>${esc(F.base)}</option>`}</select> · kept as-is (styles, sounds, tiers); ${on} rules on top</div>
+        ${F.neversink ? `<div class="hint">NeverSink version ${esc(F.neversink.version)} <button class="mini" data-nsupdate title="Downloads the current version of this filter from NeverSink's GitHub (about 0.5 MB). Your rules are kept.">Check for a newer version</button></div>` : ""}</div>
       <div class="fbar-r"><input type="text" data-keep="fsearch" placeholder="🔍 Search rules" data-fsearch>
         <button class="primary big ${F.dirty ? "pulse" : ""}" data-fbuild ${S.busy.filter ? "disabled" : ""} title="Write the filter. Then reload it in game: Options → Game → Item Filter">⚙ Rebuild filter</button></div>
       ${(built.problems || []).length ? `<div class="warn" style="flex-basis:100%">${built.problems.map(esc).join("<br>")}</div>` : ""}</div>
@@ -365,7 +367,7 @@ function renderFilter() {
     }).join("") || `<div class="hint">${q ? "No rules match." : "No rules yet."}</div>`}</div>
     <div class="fnew card">${editRule && editRule.startsWith("new-") && draft ? `<div class="ghead">${draft.kind === "hide" ? "New hide rule" : "New show rule"}</div>${renderEditor(draft)}` :
       `<button class="primary" data-newrule="hide">+ Hide something</button><button class="primary" data-newrule="show">+ Show something</button>
-       <span class="hint">or press 🚫 Hide in filter on a captured item, or just ask Claude in the terminal</span>`}</div>
+       <span class="hint">or press 🚫 Hide in filter on a captured item${(S.features || {}).claude === false ? "" : ", or just ask Claude in the terminal"}</span>`}</div>
     <datalist id="fnames">${((META || {}).names || []).map(n => `<option value="${esc(n)}">`).join("")}</datalist>
     <datalist id="fclasses">${((META || {}).classes || []).map(n => `<option value="${esc(n)}">`).join("")}</datalist>`;
 }
@@ -379,53 +381,98 @@ function renderBoard() {
     <div class="actions"><input type="text" placeholder="Reply to Claude about this card" data-q><button class="primary" data-reply>Reply</button><button data-delcard title="Remove card">🗑</button></div></div>`).join("") + `</div></div>`;
 }
 
-function renderResv() {
-  const chars = Object.values(S.chars);
-  const anyBusy = chars.some(c => S.busy["refresh_" + c.who] || S.busy["recalc_" + c.who]);
-  return `<details class="resv card" ${localStorage.getItem("resvOpen") === "1" ? "open" : ""}>
-    <summary class="head"><span class="name" style="color:var(--gold2)">Reservation skills</span>
-      <span class="hint">click to switch on/off in PoB (match what's active in game)</span></summary>
-    <div class="body resv-grid">${chars.map(c => {
-      const list = (c.stats && c.stats.Reservable) || [], busy = S.busy["refresh_" + c.who] || S.busy["recalc_" + c.who];
-      return `<div><div class="resv-who">${esc(c.char)} <small>(${esc(c.who)})</small></div>
-        ${list.length ? list.map(r => `<button class="chip ${r.on ? "on" : "off"}" data-togglegem="${esc(r.name)}" data-who="${c.who}" data-on="${r.on ? 1 : 0}" ${busy ? "disabled" : ""}
-          title="${esc(r.slot || "")}">${r.on ? "●" : "○"} ${esc(r.name)}${r.on && r.reserved ? ` <small>${fmt(r.reserved)}</small>` : ""}</button>`).join("")
-        : `<div class="hint">No data yet. Press <b>PoB recalc</b>.</div>`}</div>`;
-    }).join("")}</div>${anyBusy ? `<div class="busy" style="padding:0 12px 8px">recalculating…</div>` : ""}</details>`;
+// ---------- characters: one at a time (dropdown); every section folds and remembers it
+let charSel = localStorage.getItem("charSel");
+const secState = JSON.parse(localStorage.getItem("secs") || "{}");
+const sec = (id, title, hint, body, open = true) => `<details class="sec card" data-sec="${id}" ${(secState[id] ?? open) ? "open" : ""}>
+  <summary class="head"><span class="name">${title}</span><span class="hint">${hint || ""}</span></summary><div class="body">${body}</div></details>`;
+const STEP_DIV = 150;   // rough chaos per divine, only used to sort steps by price
+const stepCost = s => { const c = s.cost || {}; return ((c.low || 0) + (c.high ?? c.low ?? 0)) / 2 * (c.unit === "div" ? STEP_DIV : 1); };
+const costText = s => { const c = s.cost || {}; return c.low == null ? "no price" : `${c.low}${c.high ? "–" + c.high : ""} ${c.unit === "div" ? "div" : "c"}`; };
+const daysOld = d => d ? Math.floor((Date.now() - new Date(d + "T00:00")) / 864e5) : null;
+const gainChips = g => Object.entries(g || {}).filter(([, v]) => v).map(([k, v]) => `<span class="gain ${v > 0 ? "up" : "down"}">${v > 0 ? "+" : "−"}${fmt(Math.abs(v))} ${esc(k)}</span>`).join("") || `<span class="hint">not tested in PoB</span>`;
+
+// Resistances after the whole step. The cap is only known when the uncapped total is above what PoB shows.
+function resAfter(s, st) {
+  if (!s.res) return `<span class="resline unk">Resistances not checked yet</span>`;
+  let worse = false;
+  const parts = [["fire", "FireResist", "Fire"], ["cold", "ColdResist", "Cold"], ["lightning", "LightningResist", "Lightning"]].map(([k, sk, label]) => {
+    const now = st[sk], tot = st[sk + "Total"] ?? now; if (now == null) return null;
+    const cap = (tot > now ? now : Math.max(75, now)) + (s.res[k + "Max"] || 0), after = Math.min(cap, tot + (s.res[k] || 0));
+    if (after < Math.min(75, now)) worse = true;
+    return after === now ? null : `${label} ${fmt(now)} → <b>${fmt(after)}%</b>`;
+  }).filter(Boolean);
+  return `<span class="resline ${worse ? "bad" : "ok"}">${worse ? "⚠ drops a resistance below 75%" : "✓ resistances safe"}${parts.length ? " · " + parts.join(", ") : " · no change"}</span>`;
+}
+
+function renderSteps(c) {
+  const p = c.plan, steps = ((p && p.steps) || []).slice().sort((a, b) => a.done - b.done || stepCost(a) - stepCost(b)), st = c.stats || {};
+  const ask = `<button data-planask="steps">${steps.length ? "Ask Claude to update this list" : "Ask Claude to find upgrades"}</button>`;
+  if (p && p.error) return `<div class="warn">${esc(p.error)}</div>`;
+  return `${p && p.goal ? `<div class="goal"><b>Goal:</b> ${esc(p.goal)}</div>` : ""}
+    ${steps.length ? steps.map(s => { const old = daysOld(s.priced), multi = s.items.length > 1; return `<div class="step ${s.done ? "done" : ""}">
+      <div class="cost">${costText(s)}${old > 7 ? `<small class="warn">${old}d old</small>` : ""}</div>
+      <div class="stepmain"><div class="steptop"><b>${s.done ? "✓ " : ""}${esc(s.title)}</b>${multi ? `<span class="tag">buy together</span>` : ""}${s.needs ? `<span class="tag need">needs ${esc(s.needs)}</span>` : ""}${s.recheck ? `<span class="tag need" title="The item this replaces isn't worn any more, so the numbers may be off">gear changed, re-test</span>` : ""}</div>
+        <div>${gainChips(s.gains)}</div>
+        ${s.items.map(i => `<div class="sitem">${i.equipped ? "✓" : "•"} <span class="slot">${esc(i.slot || "")}</span> ${i.link ? `<a href="${esc(i.link)}" target="_blank">${esc(i.name)}</a>` : esc(i.name)}${i.look_for ? `: ${esc(i.look_for)}` : ""}${i.equipped ? ` <span class="hint">wearing it</span>` : i.replaces ? ` <span class="hint">replaces ${esc(i.replaces)}</span>` : ""}</div>`).join("")}
+        ${s.done ? "" : resAfter(s, st)}${s.note ? `<div class="snote">${inline(s.note)}</div>` : ""}</div></div>`; }).join("")
+    : `<div class="hint" style="margin-bottom:8px">No tested upgrades for ${esc(c.char)} yet.</div>`}
+    <div class="secacts">${ask}<span class="hint">Cheapest first. Gains are for the whole step against the current gear, so don't add steps up.</span></div>`;
+}
+
+function renderTree(c) {
+  const t = c.tree, pt = (c.plan && c.plan.tree) || {}, opts = pt.options || [];
+  if (!t) return `<div class="hint">${c.tree_error ? esc(c.tree_error) : "No passive tree in this data."}</div>`;
+  const list = (label, a) => a.length ? `<div class="tl"><span>${label}</span> ${a.map(esc).join(", ")}</div>` : "";
+  return `${t.old_tree ? `<div class="warn">This build uses the ${esc(t.old_tree.replace("_", "."))} tree, so it may be drawn wrong here.</div>` : ""}<div class="treegrid"><div><img class="treethumb" data-treeopen="${esc(c.who)}" alt="Passive tree of ${esc(c.char)}" title="Click to open the full tree">
+      <div class="hint">Click to open · ${t.points} passives · ${t.ascPoints} ascendancy points</div></div>
+    <div>${list("Keystones", t.keystones)}${list(esc(t.asc || "Ascendancy"), t.ascNotables)}${list("Masteries", Object.values(t.masteries).map(m => m.join(", ")))}
+      <details class="sub" data-sec="notables" ${secState.notables ? "open" : ""}><summary>${t.notables.length} notables</summary>${t.notables.map(esc).join(", ")}</details></div></div>
+    ${opts.length ? `<h4>Alternatives</h4>${opts.map(o => `<div class="step ${o.done ? "done" : ""}"><div class="cost">${(o.add || []).length} pts<small>${esc(o.for || "")}</small></div>
+      <div class="stepmain"><div class="steptop"><b>${o.done ? "✓ " : ""}${esc(o.title)}</b>${o.recheck ? `<span class="tag need">tree changed, re-test</span>` : ""}<button data-treeopen="${esc(c.who)}" data-opt="${esc(o.id)}">Show on tree</button></div>
+      <div>${gainChips(o.gains)}</div>${o.note ? `<div class="snote">${inline(o.note)}</div>` : ""}</div></div>`).join("")}` : ""}
+    ${pt.why ? `<h4>Why this tree</h4><div class="mdtext">${md(pt.why)}</div>` : ""}
+    <h4>Bloodline: ${t.bloodline ? esc(t.bloodline.name) : "none"}</h4>${pt.bloodline ? `<div class="mdtext">${md(pt.bloodline)}</div>` : ""}
+    ${(S.features || {}).claude === false ? "" : `<div class="secacts"><button data-planask="tree">Ask Claude to review the tree</button></div>`}`;
 }
 
 function renderChars() {
-  return renderResv() + `<div class="chars">` + Object.values(S.chars).map(c => {
-    const st = c.stats || {}, busy = S.busy["refresh_" + c.who] || S.busy["recalc_" + c.who];
-    const res = (k, cls, label) => `<div class="stat ${cls}"><div class="k">${label}</div><div class="v">${fmt(st[k])}%${st[k + "Total"] != null && st[k + "Total"] !== st[k] ? ` <small>(${fmt(st[k + "Total"])})</small>` : ""}</div></div>`;
-    const stat = (k, label, extra = "") => `<div class="stat"><div class="k">${label}</div><div class="v">${fmt(st[k])}${extra}</div></div>`;
-    return `<div class="card">
-      <div class="head"><div class="name" style="color:var(--gold2)">${esc(c.char)} <span style="color:var(--muted);font-weight:400">(${esc(c.who)})</span></div>
-        <div class="meta"><span>L${esc(c.level)} ${esc(c.klass || "")}</span><span>${esc(c.league || "")}</span><span>profile ${ago(c.pulled)}</span><span>PoB ${ago(c.stats_time)}</span>
-        ${c.wickerman ? "" : `<span class="warn" title="The public API doesn't include Wickerman parts">no Wickerman parts on file</span>`}</div></div>
-      <div class="body">
-        ${c.stats ? `<div class="stats">
+  const all = Object.values(S.chars); 
+  if (!all.length) return `<div class="empty"><b>No characters yet.</b>${S.setup ? `<br><br>The app shows a character from a build you saved in Path of Building: gear, stats and passive tree.<br>It updates by itself each time you save the build there.<br><br><button class="primary" data-setupopen="pob">Add a character</button>` : ""}</div>`;
+  const c = S.chars[charSel] || all[0], st = c.stats || {}, busy = S.busy["refresh_" + c.who] || S.busy["recalc_" + c.who];
+  const res = (k, cls, label) => `<div class="stat ${cls}"><div class="k">${label}</div><div class="v">${fmt(st[k])}%${st[k + "Total"] != null && st[k + "Total"] !== st[k] ? ` <small>(${fmt(st[k + "Total"])})</small>` : ""}</div></div>`;
+  const stat = (k, label, extra = "") => `<div class="stat"><div class="k">${label}</div><div class="v">${fmt(st[k])}${extra}</div></div>`;
+  const resv = st.Reservable || [], pob = c.source === "pob", claude = (S.features || {}).claude !== false;
+  const name = x => S.setup ? esc(x.char) : `${esc(x.char)} (${esc(x.who)})`;
+  return `<div class="charbar card"><select data-charsel>${all.map(x => `<option value="${esc(x.who)}" ${x === c ? "selected" : ""}>${name(x)}</option>`).join("")}</select>
+      <div class="meta">${c.error ? "" : `<span>L${esc(c.level)} ${esc(c.klass || "")}</span><span>${esc(c.league || "")}</span>${pob ? `<span title="${esc(c.path)}">saved in PoB ${ago(c.pulled)}</span>` : `<span>profile ${ago(c.pulled)}</span><span>PoB ${ago(c.stats_time)}</span>`}`}
+        ${pob || c.wickerman ? "" : `<span class="warn" title="The public API doesn't include Wickerman parts">no Wickerman parts on file</span>`}</div>
+      <span class="spacer"></span>${busy ? `<span class="busy">${esc(busy)}…</span>` : ""}
+      ${S.setup ? `<button data-setupopen="pob">Add a character</button><button data-chardel="${esc(c.who)}">Remove</button>`
+      : !S.pob_saves ? `<span class="warn">Press Restart app once to finish the update</span>` : `<button class="primary" data-refresh="${c.who}" title="Looks for a newer save in Path of Building (no network)">↻ Refresh</button>${pob ? "" : `<button data-recalc="${c.who}" ${busy ? "disabled" : ""} title="Recalculate PoB stats only (no network)">PoB recalc</button>`}`}</div>
+    ${c.error ? `<div class="warn card" style="padding:10px 12px">${esc(c.char)}: ${esc(c.error)}<br><code>${esc(c.path)}</code></div>` : ""}
+    ${S.setup && !c.error ? `<div class="hint" style="margin:-4px 0 10px">To update: in Path of Building, open this build, import the character again (<b>Import/Export Build</b>) and press <b>Save</b>. This page follows within seconds.</div>` : ""}
+    ${c.stats ? `<div class="dpsbar card"><span class="k">${pob ? "Main skill chosen in PoB" : "Highest DPS skill (PoB)"}</span><span class="skill">${esc(st.MainSkill || "–")}</span><span class="dps">${fmt(st.DPS == null ? null : Math.round(st.DPS))} <small>DPS</small></span></div>` : ""}
+    <div class="charcols"><div>
+      ${sec("stats", "Stats", "", c.stats ? `<div class="stats">
           ${stat("Mana", "Mana")}${stat("ManaReserved", "Reserved")}${stat("ManaUnreserved", "Unreserved")}
           ${stat("EnergyShield", "Energy shield")}${stat("Armour", "Armour")}${stat("Life", "Life")}
+          ${st.Evasion != null ? stat("Evasion", "Evasion") : ""}${st.EHP != null ? stat("EHP", "Effective HP") : ""}
           ${res("FireResist", "res-fire", "Fire")}${res("ColdResist", "res-cold", "Cold")}${res("LightningResist", "res-light", "Lightning")}
-          ${res("ChaosResist", "res-chaos", "Chaos")}${stat("BlockChance", "Block", "%")}${stat("SpellBlockChance", "Spell block", "%")}
-          <div class="stat" style="grid-column: span 3"><div class="k">Highest DPS skill (PoB)</div><div class="v">${esc(st.MainSkill || "–")} <small>${fmt(st.DPS)} DPS</small></div></div>
-        </div>` : `<div class="hint">No PoB stats yet. Press <b>Refresh</b>.</div>`}
-        <div class="gear">${(c.gear || []).map(g => `<details class="f${g.frame}"><summary><span class="slot">${esc(g.slot)}</span><span class="name">${esc(g.name)}</span></summary>
-          ${g.mods.map(m => `<div class="gm">${esc(m)}</div>`).join("")}${g.gems.length ? `<div class="gg">${g.gems.map(esc).join(" · ")}</div>` : ""}</details>`).join("")}</div>
-      </div>
-      <div class="actions">
-        <button class="primary" data-refresh="${c.who}" ${busy ? "disabled" : ""} title="One request to pathofexile.com, then PoB">↻ Refresh</button>
-        <button data-recalc="${c.who}" ${busy ? "disabled" : ""} title="Recalculate PoB stats only (no network)">PoB recalc</button>
-        <button data-askchar="${c.who}">Ask Claude about ${esc(c.char)}</button>
-        ${busy ? `<span class="busy">${esc(busy)}…</span>` : ""}
-      </div></div>`;
-  }).join("") + `</div>`;
+          ${res("ChaosResist", "res-chaos", "Chaos")}${stat("BlockChance", "Block", "%")}${stat("SpellBlockChance", "Spell block", "%")}</div>` : `<div class="hint">${pob ? "This save has no calculated stats. Open it in PoB and save it again." : "No PoB stats yet."}</div>`)}
+      ${sec("gear", "Equipment", `${(c.gear || []).length} items`, `<div class="gear">${(c.gear || []).map(g => `<details class="f${g.frame}"><summary><span class="slot">${esc(g.slot)}</span><span class="name">${esc(g.name)}</span></summary>
+          ${g.mods.map(m => `<div class="gm">${esc(m)}</div>`).join("")}${g.gems.length ? `<div class="gg">${g.gems.map(esc).join(" · ")}</div>` : ""}</details>`).join("")}</div>`)}
+      ${pob ? "" : sec("resv", "Reservation skills", "click to match what's on in game", resv.length ? resv.map(r => `<button class="chip ${r.on ? "on" : "off"}" data-togglegem="${esc(r.name)}" data-who="${c.who}" data-on="${r.on ? 1 : 0}" ${busy ? "disabled" : ""}
+          title="${esc(r.slot || "")}">${r.on ? "●" : "○"} ${esc(r.name)}${r.on && r.reserved ? ` <small>${fmt(r.reserved)}</small>` : ""}</button>`).join("") : `<div class="hint">No data yet. Press <b>PoB recalc</b>.</div>`, false)}
+    </div><div>
+      ${claude ? sec("steps", "Next upgrades", "", renderSteps(c)) : ""}
+      ${sec("tree", "Passive tree", "", renderTree(c))}
+    </div></div>`;
 }
 
 function renderLog() {
   const hk = S.hotkeys, ok = S.hotkeys_ok || {};
-  return `<div class="card"><div class="head"><div class="name" style="color:var(--gold2)">Hotkeys</div></div><div class="body">
+  return `${S.setup ? `<div class="secacts" style="margin:0 0 10px"><button data-setupopen="welcome">Run the setup again</button></div>` : ""}<div class="card"><div class="head"><div class="name" style="color:var(--gold2)">Hotkeys</div></div><div class="body">
     ${Object.entries({ toggle: "Toggle capture", run: "New run (closes this map's group, shows its total)", shot: "Screenshot", ask: "Ask Claude about the last capture" }).filter(([k]) => hk[k]).map(([k, l]) =>
       `<div>${ok[k] ? "✅" : "⚠️"} <kbd>${esc(key(hk[k]))}</kbd> ${l}${ok[k] ? "" : ' <span class="warn">(could not be grabbed; something else uses it)</span>'}</div>`).join("")}
   </div></div><br><div class="card"><div class="head"><div class="name" style="color:var(--gold2)">Activity</div></div><div class="body log">
@@ -469,6 +516,59 @@ function renderOverlay() {
   </div></div>`;
 }
 
+// ---------- Ask AI (Windows app: the user's own AI key; the app enforces gentle limits, see ai_chat.py)
+let aiStick = true, aiSettings = false;
+const AI_EXAMPLES = ["What's my most valuable drop this session?", "Is anything in my current run worth selling?", "How did my map runs compare?", "What does my loot filter hide?"];
+function renderAI() {
+  const A = S.ai || {}, P = A.providers || {}, U = A.usage || {}, cur = P[A.provider] || {};
+  const msgs = (A.messages || []).map(m => m.role === "user" ? `<div class="aim user"><div class="bub">${esc(m.text)}</div></div>`
+    : m.role === "note" ? `<div class="aim note">${esc(m.text)}</div>`
+    : `<div class="aim ai"><div class="bub">${md(m.text)}${(m.tools || []).length ? `<div class="aitools">looked up: ${[...new Set(m.tools)].map(t => esc(t.replace(/_/g, " "))).join(", ")}</div>` : ""}</div></div>`).join("");
+  const empty = `<div class="aiempty"><b>Ask anything about Path of Exile.</b><br>The AI can see the items you capture (with prices), your runs and your loot filter.<div class="aiex">${AI_EXAMPLES.map(x => `<button class="chip" data-aiex="${esc(x)}">${esc(x)}</button>`).join("")}</div></div>`;
+  const usage = `AI calls today ${U.today || 0}/${U.rpd || "?"} · this minute ${U.minute || 0}/${U.rpm || "?"}` + (U.cooldown ? ` · <span class="warn">waiting ${U.cooldown}s: ${esc(U.cooldown_why || "")}</span>` : "");
+  const needsKey = !A.has_key;
+  const settings = `<div class="card aiset"><div class="head"><div class="name" style="color:var(--gold2)">AI settings</div></div><div class="body">
+    <label>AI <select data-keep="aiprov">${Object.entries(P).map(([k, p]) => `<option value="${k}" ${k === A.provider ? "selected" : ""}>${esc(p.label)}</option>`).join("")}</select></label>
+    <label>Model <input data-keep="aimodel" list="aimodels" value="${esc(A.model || "")}" placeholder="model name"><datalist id="aimodels">${(cur.models || []).map(m => `<option value="${esc(m)}">`).join("")}</datalist></label>
+    ${["openrouter", "groq", "ollama", "openai"].includes(A.provider) ? `<label>Server <input data-keep="aibase" value="${esc(A.base || "")}" placeholder="${esc(cur.base || "")}"></label>` : ""}
+    ${A.provider !== "ollama" ? `<label>Key <input type="password" data-keep="aikey" placeholder="${A.has_key ? "saved ✓ (type to replace)" : "paste your API key"}" autocomplete="off"></label>
+    <div class="hint"><a href="${esc(cur.key_url || "#")}" target="_blank">Get a key${A.provider === "gemini" ? " (free, with a Google account)" : ""}</a>. It's stored encrypted for your Windows user only.</div>` : ""}
+    <label class="hint"><input type="checkbox" data-keep="aipaid" ${A.paid ? "checked" : ""}> I'm on a paid plan (allow more calls per day)</label>
+    <div class="ovctl"><button class="primary" data-aisave>Save</button></div>
+    <p class="hint">Free AI services are shared by everyone, so this app stays well under their limits: one question at a time, a short pause between questions, at most 3 AI calls per question, and a daily budget. If the service asks us to slow down, we wait.${A.provider === "gemini" ? " Google may use free-tier chats to improve its products: only Path of Exile data is sent, never account details. (Free Gemini isn't available in the EU, UK or Switzerland.)" : ""}</p>
+  </div></div>`;
+  const st = A.setup, gem = A.provider === "gemini" || !A.has_key;
+  const status = !st ? "" : st.status === "waiting" ? `<div class="aistat wait"><span class="spin"></span> Waiting for you to click <b>Copy</b> on the key… <span class="hint">(${Math.ceil((st.left || 0) / 60)} min left)</span></div>`
+    : st.status === "checking" ? `<div class="aistat wait"><span class="spin"></span> Got it. Checking the key…</div>`
+    : st.status === "ok" ? `<div class="aistat ok">✓ ${esc(st.msg || "Key saved.")} Ask away!</div>`
+    : `<div class="aistat bad">✗ ${esc(st.msg)}</div>`;
+  const wizard = `<div class="card aiset aiwiz"><div class="head"><div class="name" style="color:var(--gold2)">Set up the free AI (about 2 minutes)</div></div><div class="body">
+    <ol class="steps">
+      <li><button class="primary" data-aisetup="gemini">Open Google's key page</button><div class="hint">Opens in your browser. Sign in with any Google account.</div></li>
+      <li>Click <b>Create API key</b>. <span class="hint">If it asks, accept the terms and pick or create a project (any name).</span></li>
+      <li>Click the <b>Copy</b> button next to the new key. <b>That's it:</b> this app spots the key and saves it by itself.</li>
+    </ol>
+    ${status}
+    <details class="hint"><summary>Copy didn't work? Paste it here</summary><div class="aiin"><input type="password" data-keep="aikey2" placeholder="paste your key" autocomplete="off"><button data-aikey2>Save</button></div></details>
+    <p class="hint">The key is stored encrypted for your Windows user only. Free AI services are shared by everyone, so this app stays well under their limits. Google may use free-tier chats to improve its products: only Path of Exile data is sent. (Free Gemini isn't offered in the EU, UK or Switzerland: use <a href="#" data-aiset>another service</a>.)</p>
+  </div></div>`;
+  const showWiz = !A.has_key && !aiSettings || (st && st.status !== "ok" && gem && !aiSettings);
+  const side = showWiz ? wizard : (aiSettings ? settings : (st && st.status === "ok" ? `<div class="card aiset"><div class="body">${status}</div></div>` : ""));
+  return `<div class="aiwrap"><div class="aichat">
+      <div class="aimsgs" data-n="${(A.messages || []).length}">${msgs || empty}${A.busy ? `<div class="aim note">⏳ ${esc(A.busy)}</div>` : ""}</div>
+      ${needsKey ? `<div class="aim note">Set up the free AI on the right to start →</div>` : ""}
+      <div class="aiin"><textarea data-keep="aiq" rows="2" maxlength="${A.max_question || 1500}" placeholder="Ask about your items, runs, builds, prices… (Enter to send, Shift+Enter for a new line)" ${needsKey ? "disabled" : ""}></textarea>
+        <button class="primary" data-aisend ${A.busy || needsKey ? "disabled" : ""}>Send</button></div>
+      <div class="aibar hint">${usage}<span class="spacer"></span>${(A.messages || []).length ? `<button class="mini" data-aiclear ${A.busy ? "disabled" : ""}>Clear chat</button>` : ""}<button class="mini" data-aiset>${aiSettings ? "Hide settings" : "⚙ Settings"}</button></div>
+    </div>${side}</div>`;
+}
+function aiSend() {
+  const q = $('[data-keep="aiq"]'); if (!q || !q.value.trim()) return;
+  const text = q.value; q.value = ""; aiStick = true;
+  fetch("/api/ai/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) })
+    .then(r => r.json()).then(r => { if (!r.ok) { q.value = text; alert(r.error); } poll(true); });
+}
+
 function render() {
   if (ovDrag) return;
   // keep typed text + focus across re-renders
@@ -479,7 +579,8 @@ function render() {
   const kept = {}; document.querySelectorAll("[data-keep]").forEach(i => kept[i.dataset.keep] = i.value);
   const keptFocus = document.activeElement?.dataset?.keep;
 
-  const F = Object.assign({ claude: true, chars: true, location: true }, S.features || {});
+  const F = Object.assign({ claude: true, chars: true, location: true, ai: false }, S.features || {});
+  document.body.classList.toggle("no-ai", !F.ai); if (tab === "ai" && !F.ai) tab = "items";
   document.body.classList.toggle("no-claude", !F.claude); document.body.classList.toggle("no-chars", !F.chars); document.body.classList.toggle("no-loc", !F.location);
   if ((tab === "board" && !F.claude) || (tab === "chars" && !F.chars)) tab = "items";
   $("#capture").classList.toggle("on", S.capture);
@@ -488,8 +589,11 @@ function render() {
   $("#busy").textContent = Object.values(S.busy).map(b => b + "…").join("  ");
   const hk = S.hotkeys; $("#hotkeys").innerHTML = [["toggle", "capture"], ["run", "new run"], ["shot", "screenshot"], ["ask", "ask Claude"]].filter(([k]) => hk[k]).map(([k, l]) => `<kbd>${esc(key(hk[k]))}</kbd> ${l}`).join(" · ");
   document.querySelectorAll("nav button").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
-  $("#main").innerHTML = ({ items: renderItems, board: renderBoard, chars: renderChars, filter: renderFilter, overlay: renderOverlay, log: renderLog }[tab] || renderItems)();
+  const inSetup = Setup.active(); document.body.classList.toggle("in-setup", inSetup);
+  $("#main").innerHTML = inSetup ? Setup.html() : ({ items: renderItems, ai: renderAI, board: renderBoard, chars: renderChars, filter: renderFilter, overlay: renderOverlay, log: renderLog }[tab] || renderItems)();
   if (tab === "overlay") ovPlace();
+  if (tab === "chars") { const im = $("img[data-treeopen]"), c = im && S.chars[im.dataset.treeopen]; if (c && im.clientWidth) Tree.thumb(im, c.who, c.tree.time).catch(() => {}); }
+  if (tab === "ai") { const m = $(".aimsgs"); if (m && (m.dataset.n !== String((S.ai || {}).messages?.length) || aiStick)) { m.scrollTop = m.scrollHeight; } }
 
   document.querySelectorAll("[data-q]").forEach(i => { const k = i.closest("[data-id],[data-card]"); const key = k && (k.dataset.id || k.dataset.card); if (typed[key]) i.value = typed[key]; if (key && key === focusKey) i.focus(); });
   document.querySelectorAll(".gear details").forEach(d => { if (open.has(d.querySelector(".name").textContent)) d.open = true; });
@@ -521,7 +625,7 @@ document.addEventListener("click", ev => {
   if (t.matches("[data-del]") && card) return post("/api/delete", { id: card.dataset.id });
   if (t.matches("[data-delcard]") && bcard) return post("/api/board/delete", { id: bcard.dataset.card });
   if (t.matches("[data-reply]") && bcard) { const c = S.board.find(x => x.id === bcard.dataset.card), q = $("[data-q]", bcard).value.trim(); if (!q) return; return post("/api/ask", { text: `[companion] About your board card "${c.title}" (data/companion/board/${c.id}.json): ${q}` }); }
-  if (t.dataset.refresh) return post("/api/refresh", { who: t.dataset.refresh });
+  if (t.dataset.refresh) return fetch("/api/refresh", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ who: t.dataset.refresh }) }).then(r => r.json()).then(r => poll(true).then(() => r.msg && alert(r.msg)));
   if (t.closest("[data-pin]") && card) { const e = S.items.find(x => x.id === card.dataset.id); return post("/api/item/pin", { id: card.dataset.id, on: !e.pinned }); }
   if (t.closest("[data-hideitem]") && card) return post("/api/filter", { op: "hide_item", item: card.dataset.id });
   if (t.closest("[data-clearitems]")) { const del = S.items.filter(e => !e.pinned);
@@ -529,6 +633,16 @@ document.addEventListener("click", ev => {
     return Promise.all(del.map(e => fetch("/api/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: e.id }) })))
       .then(() => post("/api/session/new")); }
   if (t.closest("[data-qty]") && card) { const e = S.items.find(x => x.id === card.dataset.id); return post("/api/item/qty", { id: e.id, qty: (e.qty || 1) + +t.closest("[data-qty]").dataset.qty }); }
+  if (t.closest("[data-aisend]")) return aiSend();
+  if (t.closest("[data-aiex]")) { const q = $('[data-keep="aiq"]'); if (q && !q.disabled) { q.value = t.closest("[data-aiex]").dataset.aiex; aiSend(); } return; }
+  if (t.closest("[data-aiclear]")) return post("/api/ai/clear");
+  if (t.closest("[data-aisetup]")) return post("/api/ai/setup", { provider: t.closest("[data-aisetup]").dataset.aisetup });
+  if (t.closest("[data-aikey2]")) { const k = $('[data-keep="aikey2"]'); if (!k || !k.value.trim()) return;
+    return fetch("/api/ai/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ provider: (S.ai || {}).provider || "gemini", key: k.value.trim() }) }).then(r => r.json()).then(r => { k.value = ""; if (!r.ok) alert(r.error); poll(true); }); }
+  if (t.closest("[data-aiset]")) { ev.preventDefault(); aiSettings = !aiSettings; render(); return; }
+  if (t.closest("[data-aisave]")) { const v = k => ($(`[data-keep="${k}"]`) || {}); const body = { provider: v("aiprov").value, model: v("aimodel").value, base: v("aibase").value || "", paid: !!v("aipaid").checked };
+    if (v("aikey").value) body.key = v("aikey").value;
+    return fetch("/api/ai/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then(r => r.json()).then(r => { if (!r.ok) alert(r.error); else { aiSettings = false; if (v("aikey").value) v("aikey").value = ""; } poll(true); }); }
   if (t.closest("[data-newrun]")) return post("/api/run/new", { toast: true });
   if (t.closest("[data-newsession]")) { if (confirm("Start a new loot session? Items not 📌 kept are archived (kept on disk, removed from this page).")) return post("/api/session/new"); return; }
   if (t.closest("[data-sellcheck]")) return post("/api/ask", { text: `[companion] Loot check: review this loot session's items (data/companion/items/*.json with "session": "${S.session.id}"; item text in the .txt files). Post ONE board card: what to sell (with price), what to vendor, what to keep for our characters. Then suggest loot-filter rules for junk he keeps copying (tools/filter_build.py add ... --suggest).` });
@@ -560,6 +674,11 @@ document.addEventListener("click", ev => {
     if (editRule === rid) { editRule = null; draft = null; render(); } else openEditor(rid, rule);
     return;
   }
+  if (t.closest("[data-nsupdate]")) { const b = t.closest("[data-nsupdate]"); b.disabled = true; b.textContent = "Asking NeverSink's GitHub…";
+    return fetch("/api/setup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ op: "neversink_update" }) }).then(r => r.json())
+      .catch(() => ({ error: "The app didn't answer." })).then(r => { META = null; return poll(true).then(() => alert(r.msg || r.error)); }); }
+  if (t.closest("[data-chardel]")) { const c = S.chars[t.closest("[data-chardel]").dataset.chardel];
+    if (confirm(`Take ${c.char} off this page? The Path of Building file isn't touched.`)) return post("/api/setup", { op: "character", path: c.path, on: false }); return; }
   if (t.closest("[data-fbuild]")) return post("/api/filter/build");
   if (t.closest("[data-ovtest]")) return post("/api/overlay", { test: true });
   if (t.closest("[data-ovreset]")) { ovTmp = {}; return post("/api/overlay/reset"); }
@@ -567,9 +686,15 @@ document.addEventListener("click", ev => {
   if (t.matches("[data-wick]") && card) return post("/api/wickerman", { id: card.dataset.id, who: t.dataset.wick });
   if (t.closest("[data-togglegem]")) { const b = t.closest("[data-togglegem]"); return post("/api/skill_toggle", { who: b.dataset.who, gem: b.dataset.togglegem, on: b.dataset.on !== "1" }); }
   if (t.dataset.recalc) return post("/api/recalc", { who: t.dataset.recalc });
-  if (t.dataset.askchar) { const c = S.chars[t.dataset.askchar]; return post("/api/ask", { text: `[companion] Look at ${c.char}'s current gear and PoB stats (data/${c.char}_summary.md, data/companion/stats_${c.char}.json) and post your top 3 cheapest upgrades to the board.` }); }
+  if (t.dataset.treeopen) { const c = S.chars[t.dataset.treeopen]; return Tree.open(c.who, c.tree.time, c.char, ((c.plan || {}).tree || {}).options, t.dataset.opt); }
+  if (t.dataset.planask) { const c = S.chars[charSel] || Object.values(S.chars)[0], f = `data/companion/plans/${c.char}.json`;
+    return post("/api/ask", { text: t.dataset.planask === "steps"
+      ? `[companion] Update ${c.char}'s "Next upgrades" panel (${f}; format and rules: tools/plan.py). Use data/${c.char}_summary.md and data/companion/stats_${c.char}.json. Pieces that must be swapped together (resistances, attributes) go in one step. Ask me before running PoB.`
+      : `[companion] Review ${c.char}'s passive tree panel (the "tree" part of ${f}; format: tools/plan.py): why it's built this way, alternatives for more damage or defence, and bloodline options. Ask me before running PoB.` }); }
 });
-document.addEventListener("toggle", ev => { if (ev.target.matches?.("details.resv")) localStorage.setItem("resvOpen", ev.target.open ? "1" : "0"); }, true);
+document.addEventListener("toggle", ev => { const id = ev.target.dataset?.sec; if (!id || !ev.target.isConnected || !!secState[id] === ev.target.open && id in secState) return;
+  secState[id] = ev.target.open; localStorage.setItem("secs", JSON.stringify(secState));
+  if (id === "tree" && ev.target.open) render(); }, true);   // the thumbnail needs a visible size
 document.addEventListener("input", ev => {
   if (ev.target.matches("[data-strict]")) { ev.target.style.setProperty("--pct", (+ev.target.value + 2) / 5 * 100 + "%"); return; }
   if (ev.target.matches("[data-slider]")) {   // live preview of just this card, without re-rendering (keeps the drag going)
@@ -587,6 +712,8 @@ document.addEventListener("input", ev => {
   if (draft && ev.target.matches("[data-dadd]") && (!ev.inputType || ev.inputType === "insertReplacementText") && ev.target.value) draftAdd(ev.target.dataset.dadd);
 });
 document.addEventListener("change", ev => {
+  if (ev.target.matches("[data-charsel]")) { charSel = ev.target.value; localStorage.setItem("charSel", charSel); render(); return; }
+  if (ev.target.matches('[data-keep="aiprov"]')) { const p = (S.ai.providers || {})[ev.target.value] || {}; const m = $('[data-keep="aimodel"]'); if (m) m.value = p.model || ""; return; }
   if (ev.target.matches("[data-league]")) { let l = ev.target.value; if (l === "__other") l = (prompt("League name exactly as on poe.ninja (e.g. Hardcore Covens):", S.league) || "").trim(); if (l && l !== S.league) post("/api/settings", { league: l }); else render(); return; }
   if (ev.target.matches("[data-sort]")) { itemSort = ev.target.value; localStorage.setItem("itemSort", itemSort); render(); }
   if (ev.target.matches("[data-ov]")) { const k = ev.target.dataset.ov, val = +ev.target.value; post("/api/overlay", { [k]: val, test: true }).then(() => { delete ovTmp[k]; }); }
@@ -602,6 +729,7 @@ document.addEventListener("change", ev => {
 });
 document.addEventListener("keydown", ev => {
   if (draft && ev.key === "Enter" && ev.target.matches("[data-dadd]")) { ev.preventDefault(); draftAdd(ev.target.dataset.dadd); return; }
+  if (ev.key === "Enter" && !ev.shiftKey && ev.target.matches('[data-keep="aiq"]')) { ev.preventDefault(); aiSend(); return; }
   if (ev.key === "Enter" && ev.target.matches("[data-q]")) { const c = ev.target.closest("[data-id],[data-card]"); $(c.dataset.id ? "[data-ask]" : "[data-reply]", c)?.click(); }
   if (ev.key === "Escape") $("#lightbox").style.display = "none";
 });

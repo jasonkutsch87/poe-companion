@@ -13,6 +13,7 @@ import argparse, json, os, re, sys, time, urllib.parse, urllib.request
 
 BASE = "https://poe.ninja/poe1/api/economy"
 CACHE = os.path.expanduser("~/.cache/poe-ninja")
+UA = "PoE-Companion (+https://github.com/jasonkutsch87/poe-companion; price lookups)"
 # poe.ninja serves currency-like things from the exchange API and items from the stash API.
 EXCHANGE = ["Currency", "Fragment", "Scarab", "Fossil", "Resonator", "Essence", "Oil",
             "DeliriumOrb", "Omen", "Incubator", "Artifact", "DivinationCard", "Tattoo", "Runegraft",
@@ -37,7 +38,7 @@ def fetch(url):
             data = json.load(f)
         _MEM[url] = (m, data)
         return data
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
     try:
         with urllib.request.urlopen(req, timeout=20) as r:
             data = json.loads(r.read())

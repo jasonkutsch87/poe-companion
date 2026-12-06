@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """PoE Companion for Windows: item capture + poe.ninja price popup + loot filter.
 
-No Claude terminal, no characters, no location labels (yet). The dashboard is the same web page as the
+Characters are read from builds saved in Path of Building. No Claude terminal, no location labels (yet). The dashboard is the same web page as the
 Linux app (companion/web), shown in an Edge app window; features it doesn't have are hidden by S.features.
 
 Built into one .exe with build_exe.sh (PyInstaller under Wine). Data lives in %LOCALAPPDATA%\\PoE Companion.
@@ -33,6 +33,8 @@ else:                            # running from the repo
 
 def documents_dir():
     """The real Documents folder (often moved into OneDrive), where PoE keeps its filters."""
+    if os.environ.get("COMPANION_DOCUMENTS"):   # testing
+        return os.environ["COMPANION_DOCUMENTS"]
     if WIN:
         try:
             from ctypes import wintypes
@@ -79,6 +81,34 @@ def load_module(name, path):
 
 poe_price = load_module("poe_price", os.path.join(TOOLS, "poe_price.py"))
 filter_build = load_module("filter_build", os.path.join(TOOLS, "filter_build.py"))
+ai_chat = load_module("ai_chat", os.path.join(RES, "ai_chat.py"))
+setup_scan = load_module("setup_scan", os.path.join(RES, "setup_scan.py"))
+SHARED = RES if os.path.exists(os.path.join(RES, "pob_save.py")) else os.path.join(HERE, "..")   # next to us in the zip, one up in the repo
+char_tree = load_module("char_tree", os.path.join(SHARED, "char_tree.py"))
+pob_save = load_module("pob_save", os.path.join(SHARED, "pob_save.py"))
+
+
+def app_version():
+    for p in (os.path.join(RES, "VERSION"), os.path.join(HERE, "..", "VERSION")):
+        try:
+            with open(p, encoding="utf-8") as fh:
+                return fh.read().strip()
+        except OSError:
+            pass
+    return "dev"
+
+
+# What the AI may look up (all local: this app's captures + the cached poe.ninja lists; nothing touches GGG)
+AI_TOOLS = [
+    {"name": "get_loot", "description": "The player's captured items (Ctrl+C in game) grouped by map run, with poe.ninja prices, quantities and KEEP/MID/JUNK. Use for 'what's this worth', 'what should I sell', 'how did my maps go'.",
+     "parameters": {"type": "object", "properties": {"scope": {"type": "string", "enum": ["current_run", "session"], "description": "current_run = only the run in progress; session = all runs this loot session"}}}},
+    {"name": "get_item_text", "description": "Full in-game text (mods, sockets, item level) of one captured item, for judging rares or crafting bases.",
+     "parameters": {"type": "object", "properties": {"name": {"type": "string", "description": "Item name as shown in get_loot"}}, "required": ["name"]}},
+    {"name": "price_check", "description": "poe.ninja price of any item by exact name (currency, uniques, gems, cards, fragments...) in the player's league. Not for rare items.",
+     "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}},
+    {"name": "get_filter_info", "description": "The player's loot filter setup in this app: base filter, strictness, custom rules.",
+     "parameters": {"type": "object", "properties": {}}},
+]
 poe_price.CACHE = os.path.join(DATA, "cache")
 filter_build.ROOT = DATA
 filter_build.CONF = os.path.join(DATA, "filter", "config.json")
@@ -100,24 +130,34 @@ def save_json(path, data):
     os.replace(path + ".tmp", path)
 
 
-SETTINGS = dict(SETTINGS_DEFAULT, **load_json(SETTINGS_FILE, {}))
+# setup: "new" until the first-run setup is finished or skipped. Until then the app looks for nothing, downloads nothing and
+# captures nothing. look_filters: the player let us list the filters in PoE's folder. Installs from before the setup keep working.
+FIRST_RUN = not os.path.exists(SETTINGS_FILE)
+SETTINGS = dict(SETTINGS_DEFAULT, setup="new" if FIRST_RUN else "done", look_filters=not FIRST_RUN) | load_json(SETTINGS_FILE, {})
+if SETTINGS.get("poe_dir") and not os.environ.get("COMPANION_POE_DIR"):
+    POE_DIR = filter_build.POE_DIR = SETTINGS["poe_dir"]
 save_json(SETTINGS_FILE, SETTINGS)   # so the league can be changed by hand: %LOCALAPPDATA%\PoE Companion\settings.json
 
 
+def char_id(path):
+    return hashlib.md5(path.encode("utf-8", "replace")).hexdigest()[:10]
+
+
+def icon_dirs():
+    """Passive tree icons come from the player's own Path of Building folder, if we know it."""
+    inst = (SETTINGS.get("pob") or {}).get("install")
+    return [os.path.join(inst, "TreeData")] if inst else []
+
+
+SETTINGS.setdefault("characters", [])   # paths of the PoB builds shown on the Characters tab
+TREE = char_tree.CharTree(DATA, icon_dirs)
+SAVES = pob_save.Builds(TREE)
+
+
 def init_filter_config():
-    """First run: start from her own newest .filter (or a subscribed online filter), no rules of ours."""
-    if os.path.exists(filter_build.CONF):
-        return
-    out = os.path.join(POE_DIR, OUTPUT_NAME)
-    cands = []
-    for d in (POE_DIR, os.path.join(POE_DIR, "OnlineFilters")):
-        if os.path.isdir(d):
-            for f in os.listdir(d):
-                p = os.path.join(d, f)
-                if os.path.isfile(p) and os.path.realpath(p) != os.path.realpath(out) and (f.endswith(".filter") or "OnlineFilters" in d):
-                    cands.append((f.endswith(".filter"), os.path.getmtime(p), p))
-    base = max(cands)[2] if cands else ""
-    filter_build.save({"base": base, "output": out, "rules": []})
+    """An empty filter setup: the base filter is chosen in the first-run setup or on the Loot filter tab."""
+    if not os.path.exists(filter_build.CONF):
+        filter_build.save({"base": "", "output": os.path.join(POE_DIR, OUTPUT_NAME), "rules": []})
 
 
 init_filter_config()
@@ -553,7 +593,7 @@ class Companion:
     def __init__(self, root):
         self.root = root
         self.store = Store()
-        self.capture = bool(SETTINGS.get("capture", True))   # remembered; on by default
+        self.capture = bool(SETTINGS.get("capture", True)) and SETTINGS["setup"] != "new"   # remembered; off until the setup is done
         self.price_lock = threading.Lock()   # one poe.ninja download at a time (no duplicate requests)
         self.busy = {}
         self.log = []
@@ -564,6 +604,8 @@ class Companion:
         save_json(SESSION_FILE, self.session)
         self.toast = Toast(root)
         self.toast.on_shown = self.bump
+        self.chat = ai_chat.Chat(DATA, app_version(), AI_TOOLS, self.ai_tool, self.league)
+        self.chat.bump = self.bump
         self.monitors = monitors()
         if WIN:
             try:
@@ -599,6 +641,8 @@ class Companion:
         if not text or (text == self.last_clip and now - getattr(self, "_clip_t", 0) < 0.8):
             return
         self.last_clip, self._clip_t = text, now
+        if self.chat.on_clip(text):   # an AI key copied during the guided setup (never treated or logged as an item)
+            return
         t = text.replace("\r", "")
         if not self.capture or not (t.startswith("Item Class:") or t.startswith("Rarity:")):
             return
@@ -626,20 +670,21 @@ class Companion:
         return rows
 
     def warm_prices(self):
-        """Load poe.ninja's price lists in the background (at start, then each time the 30-min cache runs out, while capturing), so a
+        """Load poe.ninja's price lists in the background (once capture is on, then each time the 30-min cache runs out), so a
         Ctrl+C prices instantly instead of waiting ~40 downloads. poe.ninja only, never GGG; cached 30 min."""
         first = True
         while True:
-            if self.capture or first:
-                t0 = time.time()
-                try:
-                    with self.price_lock:
-                        n = len(self._all_rows(self.league(), ""))
-                    if first:
-                        self.add_log(f"Prices loaded from poe.ninja ({n} entries, {time.time() - t0:.0f} s)")
-                except Exception as ex:
-                    self.add_log(f"Price preload failed: {ex}")
-                first = False
+            while not self.capture:   # off during the first-run setup, and for anyone who doesn't want it: no downloads
+                time.sleep(1)
+            t0 = time.time()
+            try:
+                with self.price_lock:
+                    n = len(self._all_rows(self.league(), ""))
+                if first:
+                    self.add_log(f"Prices loaded from poe.ninja ({n} entries, {time.time() - t0:.0f} s)")
+            except Exception as ex:
+                self.add_log(f"Price preload failed: {ex}")
+            first = False
             time.sleep(31 * 60)
 
     def toast_item(self, e):
@@ -716,6 +761,7 @@ class Companion:
         runs = self.session.setdefault("runs", [])
         if not runs:
             runs.append({"id": new_id("r-"), "n": 1, "started": self.session.get("started", time.time())})
+            save_json(SESSION_FILE, self.session)   # else a restart forgets run 1 and its items lose their group
         return runs[-1]
 
     def run_value(self, rid):
@@ -769,8 +815,8 @@ class Companion:
             return {"error": str(ex)}
         built = conf.get("built") or {}
         return {"base": conf["base"], "output": conf["output"], "rules": conf["rules"], "built": built,
-                "strictness": conf.get("strictness", 0),
-                "dirty": built.get("rules_hash") != filter_build.rules_hash(conf), "bases": self._filter_bases(),
+                "strictness": conf.get("strictness", 0), "neversink": self._neversink(filter_build.resolve(conf["base"])) if conf["base"] else None,
+                "dirty": bool(conf["base"]) and built.get("rules_hash") != filter_build.rules_hash(conf), "bases": self._filter_bases(),
                 "previews": self._filter_previews(conf)}
 
     def filter_meta(self):
@@ -793,6 +839,9 @@ class Companion:
             return {"_error": str(ex)}
 
     def _filter_bases(self):
+        if not SETTINGS["look_filters"]:   # not allowed to list PoE's folder: only show the chosen one
+            base = filter_build.load()["base"]
+            return [{"path": base, "name": os.path.basename(base), "kind": "saved"}] if base else []
         if not hasattr(self, "_fb_cache") or time.time() - self._fb_cache[0] > 30:
             out = os.path.realpath(filter_build.load().get("output", ""))
             self._fb_cache = (time.time(), [b for b in filter_build.bases() if os.path.realpath(filter_build.resolve(b["path"])) != out])
@@ -889,6 +938,152 @@ class Companion:
         threading.Thread(target=run, daemon=True).start()
         return True
 
+    # ---- first-run setup (page: web/setup.js; looking for things: setup_scan.py)
+    def setup_state(self):
+        conf = filter_build.load()
+        return {"needed": SETTINGS["setup"] == "new", "pob": SETTINGS.get("pob"), "characters": [b or {"path": p, "name": os.path.basename(p), "level": "?", "klass": "", "league": ""}
+                               for p, b in ((p, setup_scan.read_build(p)) for p in SETTINGS["characters"])] if SETTINGS["characters"] else [],
+                "data_dir": DATA, "poe_dir": POE_DIR, "output": conf["output"], "filter": os.path.basename(conf["base"]) if conf["base"] else "",
+                "levels": setup_scan.LEVELS, "neversink_url": setup_scan.NEVERSINK, "neversink_page": setup_scan.NEVERSINK_PAGE}
+
+    def _neversink(self, base):
+        """Version of the base filter, if it's a NeverSink file this app downloaded (the player's own files are never updated)."""
+        own = os.path.abspath(os.path.join(filter_build.ROOT, "data", "filter", "bases"))
+        return setup_scan.neversink_info(base) if os.path.dirname(os.path.abspath(base)) == own else None
+
+    def _set_base(self, path):
+        conf = filter_build.load()
+        root = os.path.abspath(filter_build.ROOT)
+        conf["base"] = os.path.relpath(path, root) if os.path.abspath(path).startswith(root + os.sep) else path   # as in filter_build.bases()
+        filter_build.save(conf)
+        self._fb_cache = (0, [])
+
+    def _set_poe_dir(self, folder):
+        global POE_DIR
+        POE_DIR = filter_build.POE_DIR = SETTINGS["poe_dir"] = folder
+        conf = filter_build.load()
+        conf["output"] = os.path.join(folder, OUTPUT_NAME)
+        filter_build.save(conf)
+
+    def ask_path(self, kind):
+        """Windows' own file/folder picker. Tk must run it on its own thread, so wait for the answer here."""
+        box, done = [""], threading.Event()
+
+        def show():
+            import tkinter as tk
+            from tkinter import filedialog
+            top = tk.Toplevel(self.root)
+            top.withdraw()
+            top.attributes("-topmost", True)   # else it opens behind the app window
+            try:
+                box[0] = (filedialog.askopenfilename(parent=top, title="Choose a loot filter", filetypes=[("Loot filter", "*.filter")]) if kind == "filter"
+                          else filedialog.askdirectory(parent=top, title="Choose a folder")) or ""
+            finally:
+                top.destroy()
+                done.set()
+        self.root.after(0, show)
+        done.wait(600)
+        return os.path.normpath(box[0]) if box[0] else ""
+
+    def setup_op(self, body):
+        op, path = body.get("op"), str(body.get("path") or "").strip().strip('"')
+        if op == "browse":
+            return {"ok": True, "path": self.ask_path(body.get("kind"))}
+        if op in ("scan_pob", "check_pob"):
+            if op == "check_pob" and not path:
+                return {"ok": False, "error": "Type or choose a path first."}
+            r = setup_scan.scan_pob(documents_dir()) if op == "scan_pob" else setup_scan.check_pob(path, documents_dir())
+            if r["install"] or r["builds_dir"]:
+                SETTINGS["pob"] = {"install": r["install"], "builds_dir": r["builds_dir"]}
+                save_json(SETTINGS_FILE, SETTINGS)
+            return dict(r, ok=True)
+        if op == "character":
+            chars = [p for p in SETTINGS["characters"] if p != path]
+            if body.get("on"):
+                if not setup_scan.read_build(path):
+                    return {"ok": False, "error": "That file isn't a Path of Building build for PoE 1."}
+                chars.append(path)
+            SETTINGS["characters"] = chars
+            save_json(SETTINGS_FILE, SETTINGS)
+            return {"ok": True, "who": char_id(path)}
+        if op == "league":
+            league = str(body.get("league") or "").strip()[:60]
+            if not league:
+                return {"ok": False, "error": "Pick a league."}
+            if SETTINGS["setup"] == "new":
+                self._save_league(league)   # prices are downloaded when the setup is finished
+            else:
+                self.set_league(league)
+            return {"ok": True}
+        if op in ("scan_filters", "check_filter"):
+            if op == "check_filter":
+                if os.path.isfile(path):
+                    if not setup_scan.is_filter(path):
+                        return {"ok": False, "error": "That file isn't a loot filter (no Show/Hide blocks)."}
+                    if os.path.basename(path) == OUTPUT_NAME:
+                        return {"ok": False, "error": "That's the file this app writes. Choose the filter it should start from."}
+                    self._set_base(path)
+                    return {"ok": True, "chosen": os.path.basename(path)}
+                if not os.path.isdir(path):
+                    return {"ok": False, "error": "That path doesn't exist."}
+                self._set_poe_dir(path)
+            SETTINGS["look_filters"] = True
+            save_json(SETTINGS_FILE, SETTINGS)
+            return dict(setup_scan.scan_filters(POE_DIR, OUTPUT_NAME), ok=True)
+        if op == "neversink":
+            try:
+                p = setup_scan.download_neversink(body.get("level"), os.path.join(filter_build.ROOT, "data", "filter", "bases"),
+                                                  "PoE-Companion (+https://github.com/jasonkutsch87/poe-companion; starter filter)")
+            except Exception as ex:
+                return {"ok": False, "error": f"Download failed: {ex}"}
+            self._set_base(p)
+            self.add_log(f"Downloaded {os.path.basename(p)} from NeverSink's GitHub")
+            return {"ok": True, "chosen": os.path.basename(p)}
+        if op == "neversink_update":
+            base = filter_build.resolve(filter_build.load()["base"])
+            old = self._neversink(base)
+            if not old:
+                return {"ok": False, "error": "The current base isn't a NeverSink filter downloaded by this app."}
+            folder = os.path.dirname(base)
+            try:
+                tmp = setup_scan.download_neversink(old["level"], os.path.join(folder, "new"),
+                                                    "PoE-Companion (+https://github.com/jasonkutsch87/poe-companion; filter update)")
+                new = setup_scan.neversink_info(tmp)
+                if not new:
+                    raise ValueError("the download has no version number")
+                newer = [int(x) for x in new["version"].split(".") if x] > [int(x) for x in old["version"].split(".") if x]
+                if newer:
+                    os.replace(tmp, base)
+            except Exception as ex:
+                return {"ok": False, "error": f"Update failed, your filter is unchanged: {ex}"}
+            finally:
+                shutil.rmtree(os.path.join(folder, "new"), ignore_errors=True)
+            if not newer:
+                return {"ok": True, "msg": f"You already have the newest version ({old['version']})."}
+            conf = filter_build.load()
+            if conf.get("built"):
+                conf["built"]["rules_hash"] = ""   # the file in PoE's folder is out of date now
+            filter_build.save(conf)
+            self.add_log(f"NeverSink {old['level']} updated from {old['version']} to {new['version']} (your rules are kept; rebuild to apply)")
+            return {"ok": True, "msg": f"Updated from {old['version']} to {new['version']}. Your rules are kept. Press Rebuild filter to put it in the game."}
+        if op == "build_filter":
+            conf = filter_build.load()
+            if not conf["base"]:
+                return {"ok": False, "error": "Choose a filter first."}
+            if not os.path.isdir(os.path.dirname(conf["output"])):
+                return {"ok": False, "error": f"PoE's folder doesn't exist: {os.path.dirname(conf['output'])}. Start PoE once, or choose the folder."}
+            try:
+                r = filter_build.build()
+            except (Exception, SystemExit) as ex:
+                return {"ok": False, "error": f"Could not write the filter: {ex}"}
+            return {"ok": r["ok"], "error": "; ".join(r["problems"]), "output": conf["output"]}
+        if op == "finish":
+            SETTINGS["setup"] = "done"
+            self.set_capture(bool(body.get("capture")))   # also saves the settings
+            self.add_log("Setup finished" if not body.get("skipped") else "Setup skipped (run it again from the Activity tab)")
+            return {"ok": True}
+        return {"ok": False, "error": "unknown op"}
+
     # ---- misc
     def add_log(self, msg):
         print(time.strftime("%H:%M:%S"), msg)
@@ -899,12 +1094,57 @@ class Companion:
     def bump(self):
         self.version += 1
 
+    # ---- tools the AI can call (see AI_TOOLS)
+    def ai_tool(self, name, args):
+        with self.store.lock:
+            items = [e for e in self.store.entries if e.get("kind") == "item"]
+        if name == "get_loot":
+            runs = self.session.get("runs") or []
+            cur = runs[-1]["id"] if runs else None
+            if args.get("scope") == "current_run":
+                items = [e for e in items if e.get("run") == cur]
+            else:
+                items = [e for e in items if e.get("session") == self.session["id"]]
+            out = {"league": self.league(), "runs": []}
+            known = {r["id"] for r in runs}
+            groups = [(r["n"], r["id"], [e for e in items if e.get("run") == r["id"]]) for r in runs]
+            groups.insert(0, ("earlier", None, [e for e in items if e.get("run") not in known]))
+            for rn, rid, its in groups:
+                its = sorted(its, key=lambda e: -(e.get("price_c") or 0) * (e.get("qty") or 1))
+                if not its:
+                    continue
+                tot = sum((e.get("price_c") or 0) * (e.get("qty") or 1) for e in its)
+                out["runs"].append({"run": rn, "current": rid == cur and rid is not None, "total_chaos": round(tot, 1), "items": [
+                    {"name": e.get("name"), "base": e.get("base") if e.get("base") != e.get("name") else None, "rarity": e.get("rarity"),
+                     "class": e.get("klass"), "qty": e.get("qty") or 1, "price": e.get("price"),
+                     "value_chaos": round((e.get("price_c") or 0) * (e.get("qty") or 1), 1) if e.get("price_c") is not None else None}
+                    for e in its[:25]]})
+            return out
+        if name == "get_item_text":
+            n = (args.get("name") or "").lower()
+            e = next((e for e in items if (e.get("name") or "").lower() == n), None) or next((e for e in items if n and n in (e.get("name") or "").lower()), None)
+            return {"text": e["text"][:2500]} if e else {"error": "no captured item with that name"}
+        if name == "price_check":
+            nm = (args.get("name") or "").strip()
+            with self.price_lock:
+                rows = self._all_rows(self.league(), "")
+            m = poe_price.match(rows, nm, nm, "")
+            if not m:
+                return {"name": nm, "price": None, "note": f"not on poe.ninja ({self.league()})"}
+            r = m["row"]
+            return {"name": r[1], "variant": r[2] or None, "chaos": r[3], "divine": r[4], "how": m["how"], "note": m["note"] or None}
+        if name == "get_filter_info":
+            f = self.filter_state()
+            return {"base": os.path.basename(f.get("base") or ""), "strictness": f.get("strictness"),
+                    "rules": [{"kind": r["kind"], "state": r.get("state"), "conds": r.get("conds"), "note": r.get("note")} for r in (f.get("rules") or [])][:30]}
+        return {"error": f"unknown tool {name}"}
+
     def state(self):
         with self.store.lock:
             items = list(self.store.entries[:200])
-        return {"capture": self.capture, "items": items, "board": [], "chars": {}, "busy": self.busy, "log": self.log,
+        return {"capture": self.capture, "items": items, "board": [], "chars": {char_id(p): SAVES.char(p, char_id(p)) for p in SETTINGS["characters"]}, "busy": self.busy, "log": self.log,
                 "hotkeys": HOTKEYS, "hotkeys_ok": self.hotkeys_ok, "loc": {"calibrating": None, "done": []},
-                "session": self.session, "league": self.league(), "leagues": self.LEAGUES, "filter": self.filter_state(), "features": {"claude": False, "chars": False, "location": False},
+                "session": self.session, "league": self.league(), "leagues": self.LEAGUES, "filter": self.filter_state(), "features": {"claude": False, "chars": True, "location": False, "ai": True}, "ai": self.chat.state(), "setup": self.setup_state(),
                 "overlay": {"conf": self.toast.conf, "size": self.toast.last_size, "margin": TOAST_MARGIN, "monitors": self.monitors}}
 
 
@@ -937,11 +1177,27 @@ class Handler(BaseHTTPRequestHandler):
                 fm = os.path.getmtime(filter_build.CONF)
             except OSError:
                 fm = 0
-            return self._send(200, {"v": APP.version + APP.store.version, "b": f"0:{fm}", "w": w})
+            return self._send(200, {"v": APP.version + APP.store.version, "b": f"{SAVES.stamp(SETTINGS['characters'])}:{fm}", "w": w})
         if u.path == "/api/filter/meta":
             return self._send(200, APP.filter_meta())
         if u.path == "/api/state":
             return self._send(200, APP.state())
+        if u.path == "/api/tree":
+            return self._send(200, TREE.static())
+        if u.path == "/api/tree/char":
+            who = urllib.parse.parse_qs(u.query).get("who", [""])[0]
+            path = next((p for p in SETTINGS["characters"] if char_id(p) == who), None)
+            try:
+                t = SAVES.get(path)[2] if path else None
+            except ValueError:
+                t = None
+            return self._send(200, t) if t else self._send(404, {"error": "no passive tree"})
+        if u.path.startswith("/tree-img/"):
+            p = TREE.sprite(os.path.basename(u.path))
+            if p:
+                with open(p, "rb") as fh:
+                    return self._send(200, fh.read(), "image/jpeg" if p.endswith(".jpg") else "image/png")
+            return self._send(404, "nope", "text/plain")
         if u.path.startswith("/shots/"):
             p = os.path.join(SHOTS, os.path.basename(u.path))
             if os.path.exists(p):
@@ -988,6 +1244,8 @@ class Handler(BaseHTTPRequestHandler):
             APP.new_run(toast=bool(body.get("toast")))
         elif path == "/api/session/new":
             r["archived"] = APP.new_session()
+        elif path == "/api/setup":
+            r = APP.setup_op(body)
         elif path == "/api/filter":
             r = APP.filter_op(body)
         elif path == "/api/filter/build":
@@ -999,6 +1257,15 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/overlay/reset":
             APP.toast.set_conf(**OVERLAY_DEFAULT)
             APP.toast.show("KEEP", "Headhunter", "312.0c (2.10 div)  ·  poe.ninja")
+        elif path == "/api/ai/ask":
+            ok, err = APP.chat.ask(body.get("text", ""), APP.bump)
+            r = {"ok": ok, "error": err}
+        elif path == "/api/ai/settings":
+            r = APP.chat.set_conf(body)
+        elif path == "/api/ai/setup":
+            r = APP.chat.start_setup(body.get("provider", "gemini"), open_url) if not body.get("cancel") else (APP.chat.cancel_setup() or {"ok": True})
+        elif path == "/api/ai/clear":
+            APP.chat.clear()
         elif path == "/api/price":
             threading.Thread(target=APP.price_ninja, args=(body.get("id", ""),), daemon=True).start()
         elif path == "/api/debug/clip" and DEBUG:
@@ -1023,6 +1290,8 @@ def open_window(url):
     """Returns the Edge process (exits when the window is closed), or None if we fell back to the default browser."""
     if os.environ.get("COMPANION_NO_WINDOW"):   # testing
         return None
+    if os.environ.get("COMPANION_WINDOW") == "external":   # test_fresh.sh shows the window itself (Wine has no Edge)
+        return True
     edge = find_edge() if WIN else None
     if edge:
         return subprocess.Popen([edge, f"--app={url}", f"--user-data-dir={os.path.join(DATA, 'edge-profile')}",
@@ -1030,6 +1299,15 @@ def open_window(url):
     import webbrowser
     webbrowser.open(url)
     return None
+
+
+def open_url(url):
+    """Open a web page in the user's normal browser."""
+    if os.environ.get("COMPANION_NO_WINDOW"):
+        print("open_url:", url)
+        return
+    import webbrowser
+    webbrowser.open(url)
 
 
 def main():

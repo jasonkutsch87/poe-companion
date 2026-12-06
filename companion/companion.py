@@ -63,6 +63,18 @@ def load_module(name, path):
 
 poe_price = load_module("poe_price", os.path.join(ROOT, "tools", "poe_price.py"))
 filter_build = load_module("filter_build", os.path.join(ROOT, "tools", "filter_build.py"))
+char_tree = load_module("char_tree", os.path.join(ROOT, "companion", "char_tree.py"))
+TREE = char_tree.CharTree(ROOT)
+pob_save = load_module("pob_save", os.path.join(ROOT, "companion", "pob_save.py"))
+SAVES = pob_save.Builds(TREE)
+POB_BUILDS = os.environ.get("COMPANION_POB_BUILDS") or os.path.expanduser(
+    "~/.var/app/community.pathofbuilding.PathOfBuilding/data/RustyPathOfBuilding1/userdata/Path of Building/Builds")
+
+
+def pob_file(char):
+    """The character's newest PoB save, if it's newer than the profile data on file. Else None."""
+    p, old = pob_save.find_build(POB_BUILDS, char), os.path.join(ROOT, "data", f"{char}_items.json")
+    return p if p and (not os.path.exists(old) or os.path.getmtime(p) > os.path.getmtime(old)) else None
 SESSION_FILE = os.path.join(ROOT, "data", "companion", "session.json")
 SETTINGS_FILE = os.path.join(DATA, "settings.json")   # {"league": ...}, picked on the Items tab
 _BASES = None
@@ -630,6 +642,7 @@ class Companion:
         runs = self.session.setdefault("runs", [])
         if not runs:
             runs.append({"id": new_id("r-"), "n": 1, "started": self.session.get("started", time.time())})
+            self._save_session()   # else a restart forgets run 1 and its items lose their group
         return runs[-1]
 
     def run_value(self, rid):
@@ -980,19 +993,18 @@ class Companion:
         return True
 
     def refresh_char(self, who):
+        """Look at the PoB saves again. Doesn't contact pathofexile.com: PoB does the import, with its own registered login."""
         char = CHARS[who]
-
-        def stats():
-            pob = os.path.join(ROOT, "tools", "pob-headless")
-            env = dict(os.environ, LUA_PATH="../runtime/lua/?.lua;../runtime/lua/?/init.lua;./?.lua;;",
-                       LUA_CPATH="../../luautf8-src/?.so;;")
-            subprocess.run(["nice", "-n", "19", "../../luajit-src/src/luajit", "../../char_stats.lua",
-                            os.path.join(ROOT, "data", f"{char}_items.json"),
-                            os.path.join(ROOT, "data", f"{char}_passives.json"),
-                            os.path.join(DATA, f"stats_{char}.json")],
-                           cwd=os.path.join(pob, "pob", "src"), env=env, capture_output=True, timeout=300)
-        return self.run_bg("refresh_" + who, f"Refresh {char}",
-                           [sys.executable, "-I", "tools/refresh_chars.py", who], after=stats)
+        save, newest = pob_file(char), pob_save.find_build(POB_BUILDS, char)
+        how = f'In Path of Building: Import/Export Build, import the character, then save the build as "{char}". This page updates by itself.'
+        if save:
+            msg = f"Showing {os.path.basename(save)}, saved {time.strftime('%b %d, %H:%M', time.localtime(os.path.getmtime(save)))}.\n\nFor newer data: {how}"
+        elif newest:
+            msg = f"The newest PoB save ({os.path.basename(newest)}) is older than the data shown here.\n\n{how}"
+        else:
+            msg = f"No PoB save for {char} yet.\n\n{how}"
+        self.bump()
+        return msg
 
     def recalc_char(self, who):
         char = CHARS[who]
@@ -1027,6 +1039,12 @@ class Companion:
     def chars_state(self):
         out = {}
         for who, char in CHARS.items():
+            save = pob_file(char)
+            if save:
+                d = SAVES.char(save, who, char)
+                d["plan"] = TREE.plan(char, [g["name"] for g in d["gear"]], SAVES.get(save)[2] if d.get("tree") else None)
+                out[who] = d
+                continue
             d = {"who": who, "char": char}
             f = os.path.join(ROOT, "data", f"{char}_items.json")
             if os.path.exists(f):
@@ -1063,6 +1081,12 @@ class Companion:
                     pass
             wf = os.path.join(ROOT, "data", f"{char}_wickerman.txt")
             d["wickerman"] = os.path.exists(wf)
+            try:   # summary only; the drawing data comes from /api/tree/char when the tab needs it
+                t = TREE.char(char)
+                d["tree"] = pob_save.summary(t)
+                d["plan"] = TREE.plan(char, [g["name"] for g in d.get("gear", [])])
+            except Exception as ex:
+                d["tree_error"] = f"{type(ex).__name__}: {ex}"
             out[who] = d
         return out
 
@@ -1087,7 +1111,7 @@ class Companion:
                 "busy": self.busy, "log": self.log, "hotkeys": HOTKEYS, "hotkeys_ok": self.hotkeys_ok,
                 "loc": {"calibrating": self.calibrating, "done": self.loc_calib.get("done", [])},
                 "session": self.session, "league": self.league(), "leagues": self.LEAGUES,
-                "filter": self.filter_state(), "overlay": self.overlay_state()}
+                "filter": self.filter_state(), "overlay": self.overlay_state(), "pob_saves": True}
 
     def overlay_state(self):
         t = self.toast
@@ -1129,11 +1153,27 @@ class Handler(BaseHTTPRequestHandler):
                 fm = os.path.getmtime(filter_build.CONF)
             except OSError:
                 fm = 0
-            return self._send(200, {"v": APP.version + APP.store.version, "b": f"{APP.board_version()}:{fm}", "w": w})
+            return self._send(200, {"v": APP.version + APP.store.version, "b": f"{APP.board_version()}:{fm}:{TREE.version()}:{SAVES.stamp(filter(None, map(pob_file, CHARS.values())))}", "w": w})
         if u.path == "/api/filter/meta":
             return self._send(200, APP.filter_meta())
         if u.path == "/api/state":
             return self._send(200, APP.state())
+        if u.path == "/api/tree":
+            return self._send(200, TREE.static()) if os.path.exists(TREE.file) else self._send(404, {"error": "no tree data"})
+        if u.path == "/api/tree/char":
+            char = CHARS.get(urllib.parse.parse_qs(u.query).get("who", [""])[0], "")
+            save = char and pob_file(char)
+            try:
+                t = SAVES.get(save)[2] if save else TREE.char(char)
+            except ValueError:
+                t = None
+            return self._send(200, t) if t else self._send(404, {"error": "no passives on file"})
+        if u.path.startswith("/tree-img/"):
+            p = TREE.sprite(os.path.basename(u.path))
+            if p:
+                with open(p, "rb") as fh:
+                    return self._send(200, fh.read(), "image/jpeg" if p.endswith(".jpg") else "image/png")
+            return self._send(404, "nope", "text/plain")
         if u.path.startswith("/shots/"):
             p = os.path.join(SHOTS, os.path.basename(u.path))
             if os.path.exists(p):
@@ -1176,7 +1216,7 @@ class Handler(BaseHTTPRequestHandler):
             if os.path.exists(p):
                 os.remove(p)
         elif path == "/api/refresh":
-            r["started"] = body.get("who") in CHARS and APP.refresh_char(body["who"])
+            r["msg"] = APP.refresh_char(body["who"]) if body.get("who") in CHARS else "Unknown character."
         elif path == "/api/recalc":
             r["started"] = body.get("who") in CHARS and APP.recalc_char(body["who"])
         elif path == "/api/skill_toggle":
