@@ -27,9 +27,11 @@ if [ "$1" = existing ]; then
 fi
 STAGE_ONLY=1 ./build_zip.sh
 cp -r "build/zip/PoE Companion" "$F/app"
+[ -n "$TEST_FAKE_VERSION" ] && echo "$TEST_FAKE_VERSION" > "$F/app/app/VERSION"   # test the self-update: pretend to be older
 
 export WINEPREFIX=$HOME/.local/share/wine-pybuild WINEDEBUG=-all WINEDLLOVERRIDES="winemenubuilder.exe=d"
 export COMPANION_PORT=$PORT COMPANION_WINDOW=external
+export COMPANION_NO_UPDATE=${COMPANION_NO_UPDATE-1}   # never replace the code under test with a release (COMPANION_NO_UPDATE= to test updating)
 COMPANION_DATA=$(winepath -w "$F/data" 2>/dev/null); COMPANION_DOCUMENTS=$(winepath -w "$F/documents" 2>/dev/null)
 export COMPANION_DATA COMPANION_DOCUMENTS
 if [ -f dist/calc/calc-core.zip ]; then COMPANION_CALC_DIR=$(winepath -w "$PWD/dist/calc" 2>/dev/null); export COMPANION_CALC_DIR; fi   # the calculator "download" comes from this PC

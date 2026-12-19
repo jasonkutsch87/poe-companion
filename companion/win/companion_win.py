@@ -100,6 +100,30 @@ def app_version():
     return "dev"
 
 
+# ---------------------------------------------------------------- updates
+# launcher.py (next to app\) installs updates when the app starts, but only if no copy is running, and it can't be
+# updated itself. So the app checks too: if GitHub has a newer version, it quits and runs the launcher again (the
+# dashboard window stays open and reconnects). The launcher writes update.log; its last lines go to Activity.
+REPO = "jasonkutsch87/poe-companion"
+LAUNCHER = os.path.normpath(os.path.join(HERE, "..", "launcher.py"))
+UPDATE_LOG = os.path.join(os.environ.get("LOCALAPPDATA") or HERE, "PoE Companion", "update.log")
+
+
+def vtuple(v):
+    return tuple(int(x) if x.isdigit() else 0 for x in str(v).lstrip("v").split("."))
+
+
+def latest_release():
+    req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest",
+                                 headers={"User-Agent": "poe-companion-updater", "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.loads(r.read()).get("tag_name", "").lstrip("v")
+
+
+def can_self_update():
+    return WIN and os.path.isfile(LAUNCHER) and not os.environ.get("COMPANION_NO_UPDATE")
+
+
 # What the AI may look up (all local: this app's captures + the cached poe.ninja lists; nothing touches GGG)
 AI_TOOLS = [
     {"name": "get_loot", "description": "The player's captured items (Ctrl+C in game) grouped by map run, with poe.ninja prices, quantities and KEEP/MID/JUNK. Use for 'what's this worth', 'what should I sell', 'how did my maps go'.",
@@ -290,7 +314,11 @@ if WIN:
             parts = re.findall(r"<(\w+)>", accel)
             key = re.sub(r"<\w+>", "", accel)
             mods = sum(MODS.get(p, 0) for p in parts) | 0x4000   # MOD_NOREPEAT
-            ok[name] = bool(user32.RegisterHotKey(None, i, mods, VK.get(key, ord(key.upper()[:1] or "?"))))
+            for _try in range(10):   # right after an update the old copy may still hold them for a moment
+                ok[name] = bool(user32.RegisterHotKey(None, i, mods, VK.get(key, ord(key.upper()[:1] or "?"))))
+                if ok[name]:
+                    break
+                time.sleep(1)
             ids[i] = name
         report(ok)
         msg = wintypes.MSG()
@@ -1303,12 +1331,74 @@ class Companion:
                     "rules": [{"kind": r["kind"], "state": r.get("state"), "conds": r.get("conds"), "note": r.get("note")} for r in (f.get("rules") or [])][:30]}
         return {"error": f"unknown tool {name}"}
 
+    def update_log_tail(self, n=4):
+        try:
+            with open(UPDATE_LOG, encoding="utf-8", errors="replace") as fh:
+                return [l.strip() for l in fh.readlines()[-n:] if l.strip()]
+        except OSError:
+            return []
+
+    def check_update(self, forced=False):
+        """At start (and the Activity button): if GitHub has a newer version, restart through the launcher to install it.
+        At start a version that already failed in the last hour isn't tried again (no restart loop); the button always tries."""
+        have = app_version()
+        self.update = {"have": have, "checking": True, "msg": "Checking GitHub…"}
+        self.bump()
+        try:
+            if not can_self_update():
+                self.update = {"have": have, "msg": "This copy doesn't update itself (no launcher next to it)."}
+                return
+            tag = latest_release()
+            if not tag or vtuple(tag) <= vtuple(have):
+                self.update = {"have": have, "latest": tag, "msg": f"Up to date (v{have})."}
+                if forced:
+                    self.add_log(f"Checked for updates: v{have} is the newest")
+                return
+            tried = SETTINGS.get("update_tried") or {}
+            if not forced and tried.get("tag") == tag and time.time() - tried.get("t", 0) < 3600:
+                self.update = {"have": have, "latest": tag, "msg": f"v{tag} is out, but installing it failed. See the Updater lines below, or try the button again."}
+                self.add_log(f"v{tag} is out, but the last try to install it failed")
+                return
+            SETTINGS["update_tried"] = {"tag": tag, "t": time.time()}
+            save_json(SETTINGS_FILE, SETTINGS)
+            self.update = {"have": have, "latest": tag, "msg": f"Installing v{tag}: the app restarts, this window reconnects in a few seconds.", "restarting": True}
+            self.add_log(f"Updating v{have} -> v{tag}: restarting through the launcher")
+            self.notify(f"Updating to v{tag}", "back in a few seconds")
+            self.bump()
+            time.sleep(1.5)   # let the page show it
+            self.restart_for_update()
+        except Exception as ex:
+            self.update = {"have": have, "msg": f"Couldn't check for updates: {ex}"}
+            self.add_log(f"Update check failed: {ex}")
+        finally:
+            self.bump()
+
+    def restart_for_update(self):
+        """Quit, and in a new process wait until our port is free, then run the launcher (which updates, then starts the app)."""
+        code = ("import ctypes, os, runpy, socket, sys, time\n"
+                # first the old app must be gone completely: it holds the hotkeys until its process ends
+                f"h = ctypes.windll.kernel32.OpenProcess(0x100000, False, {os.getpid()})\n"
+                "if h: ctypes.windll.kernel32.WaitForSingleObject(h, 30000); ctypes.windll.kernel32.CloseHandle(h)\n"
+                "for _ in range(60):\n"
+                "    s = socket.socket(); s.settimeout(0.3)\n"
+                f"    busy = s.connect_ex(('127.0.0.1', {PORT})) == 0; s.close()\n"
+                "    if not busy: break\n"
+                "    time.sleep(0.5)\n"
+                "time.sleep(1)\n"
+                f"sys.argv = [{LAUNCHER!r}]\n"
+                f"runpy.run_path({LAUNCHER!r}, run_name='__main__')\n")
+        env = {**os.environ, "COMPANION_KEEP_WINDOW": "1"}   # the open window reconnects by itself: don't open a second one
+        env.pop("COMPANION_UPDATED", None)
+        subprocess.Popen([sys.executable, "-c", code], cwd=os.path.dirname(LAUNCHER), env=env, close_fds=True,
+                         creationflags=0x00000008 | 0x00000200)   # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        self.root.after(0, self.root.quit)
+
     def state(self):
         with self.store.lock:
             items = list(self.store.entries[:200])
         return {"capture": self.capture, "items": items, "board": [], "chars": self.chars_state(), "calc": self.calc.state(), "busy": self.busy, "log": self.log,
                 "hotkeys": HOTKEYS, "hotkeys_ok": self.hotkeys_ok, "loc": {"calibrating": None, "done": []},
-                "session": self.session, "league": self.league(), "leagues": self.LEAGUES, "filter": self.filter_state(), "features": {"claude": False, "chars": True, "location": False, "ai": True}, "ai": self.chat.state(), "setup": self.setup_state(),
+                "session": self.session, "league": self.league(), "leagues": self.LEAGUES, "filter": self.filter_state(), "update": getattr(self, "update", None), "features": {"update": can_self_update(), "claude": False, "chars": True, "location": False, "ai": True}, "ai": self.chat.state(), "setup": self.setup_state(),
                 "overlay": {"conf": self.toast.conf, "size": self.toast.last_size, "margin": TOAST_MARGIN, "monitors": self.monitors}}
 
 
@@ -1394,7 +1484,9 @@ class Handler(BaseHTTPRequestHandler):
             body = {}
         path = urllib.parse.urlparse(self.path).path
         r = {"ok": True}
-        if path == "/api/capture":
+        if path == "/api/update":
+            threading.Thread(target=APP.check_update, args=(True,), daemon=True).start()
+        elif path == "/api/capture":
             APP.set_capture(body.get("on", not APP.capture))
         elif path == "/api/shot":
             threading.Thread(target=APP.screenshot, daemon=True).start()
@@ -1504,7 +1596,11 @@ def main():
     if os.environ.get("COMPANION_UPDATED"):
         APP.notify(f"Updated to v{version}", "PoE Companion")
     APP.add_log(f"Started v{version}. Data: {DATA} · Filters: {POE_DIR} · League: {SETTINGS.get('league')}")
-    proc = open_window(url)
+    for line in APP.update_log_tail():
+        APP.add_log("Updater: " + line)
+    keep = os.environ.pop("COMPANION_KEEP_WINDOW", None)   # restarted for an update: the old window reconnects
+    proc = True if keep else open_window(url)
+    threading.Thread(target=APP.check_update, daemon=True).start()
     if proc:
         # Don't watch the Edge process: Edge often keeps running in the background and hands our window to that
         # process, so ours exits at once. Instead quit when the page stops polling (window closed).

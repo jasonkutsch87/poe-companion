@@ -482,7 +482,8 @@ function renderChars() {
 
 function renderLog() {
   const hk = S.hotkeys, ok = S.hotkeys_ok || {};
-  return `${S.setup ? `<div class="secacts" style="margin:0 0 10px"><button data-setupopen="welcome">Run the setup again</button></div>` : ""}<div class="card"><div class="head"><div class="name" style="color:var(--gold2)">Hotkeys</div></div><div class="body">
+  const U = S.update || {}, upd = S.features?.update ? `<div class="card"><div class="head"><div class="name" style="color:var(--gold2)">Updates</div></div><div class="body"><div>${esc(U.msg || "")}</div><div style="margin-top:8px"><button data-update ${U.checking || U.restarting ? "disabled" : ""}>Check for updates</button></div></div></div><br>` : "";
+  return `${S.setup ? `<div class="secacts" style="margin:0 0 10px"><button data-setupopen="welcome">Run the setup again</button></div>` : ""}${upd}<div class="card"><div class="head"><div class="name" style="color:var(--gold2)">Hotkeys</div></div><div class="body">
     ${Object.entries({ toggle: "Toggle capture", run: "New run (closes this map's group, shows its total)", shot: "Screenshot", ask: "Ask Claude about the last capture", gem: "Price the gem under the mouse (reads the screen, for the Divine Font)" }).filter(([k]) => hk[k]).map(([k, l]) =>
       `<div>${ok[k] ? "✅" : "⚠️"} <kbd>${esc(key(hk[k]))}</kbd> ${l}${ok[k] ? "" : ' <span class="warn">(could not be grabbed; something else uses it)</span>'}</div>`).join("")}
   </div></div><br><div class="card"><div class="head"><div class="name" style="color:var(--gold2)">Activity</div></div><div class="body log">
@@ -624,6 +625,7 @@ async function poll(force) {
 // ---------- events
 document.addEventListener("click", ev => {
   const t = ev.target, card = t.closest("[data-id]"), bcard = t.closest("[data-card]");
+  if (t.closest("[data-update]")) return post("/api/update");
   if (t.closest("nav button")) { tab = t.closest("nav button").dataset.tab; localStorage.setItem("tab", tab); render(); return; }
   if (t.closest("#capture")) return post("/api/capture", { on: !S.capture });
   if (t.closest("#shot")) return post("/api/shot");
