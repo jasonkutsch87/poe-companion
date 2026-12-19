@@ -1315,6 +1315,8 @@ class Companion:
 APP = None
 LAST_HIT = [time.monotonic()]   # last request from the page: the window is open while it keeps polling
 IDLE_QUIT = 180                 # s without the page polling -> window closed -> quit (minimized pages still poll ~1/min)
+BYE = [0.0]                     # when the page said it is closing (pagehide beacon); a reload polls again within 2 s
+BYE_QUIT = 5                    # s after that without a poll -> quit, so reopening right away gets the update
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1378,10 +1380,13 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, "not found", "text/plain")
 
     def do_POST(self):
-        LAST_HIT[0] = time.monotonic()
         origin = self.headers.get("Origin", "")
         if origin and origin not in (f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}"):
             return self._send(403, {"error": "forbidden"})
+        if urllib.parse.urlparse(self.path).path == "/api/bye":   # the window is closing (or reloading): not a sign of life
+            BYE[0] = time.monotonic()
+            return self._send(200, {"ok": True})
+        LAST_HIT[0] = time.monotonic()
         n = int(self.headers.get("Content-Length") or 0)
         try:
             body = json.loads(self.rfile.read(n) or b"{}")
@@ -1505,8 +1510,9 @@ def main():
         # process, so ours exits at once. Instead quit when the page stops polling (window closed).
         def watchdog():
             while True:
-                time.sleep(15)
-                if time.monotonic() - LAST_HIT[0] > IDLE_QUIT:
+                time.sleep(1)
+                now = time.monotonic()
+                if BYE[0] > LAST_HIT[0] and now - BYE[0] > BYE_QUIT or now - LAST_HIT[0] > IDLE_QUIT:
                     APP.add_log("Dashboard window closed: quitting")
                     root.after(0, root.quit)
                     return

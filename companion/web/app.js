@@ -767,3 +767,5 @@ document.addEventListener("pointerup", () => {
   post("/api/overlay", { x: ovTmp.x, y: ovTmp.y, test: true }).then(() => { delete ovTmp.x; delete ovTmp.y; });
 });
 poll(true); setInterval(poll, 1500);
+// Windows app: closing the window quits the app within seconds, so reopening it can update (a reload just polls again)
+addEventListener("pagehide", () => navigator.sendBeacon("/api/bye"));
