@@ -2,7 +2,7 @@
 // First-run setup (Windows app). Says what it will do before doing it; every search is a button, and shows where it looked.
 const Setup = (() => {
   const STEPS = ["welcome", "league", "pob", "filter", "finish"], NAMES = ["Welcome", "League", "Character", "Loot filter", "Finish"];
-  let step = "welcome", reopened = false, pob = null, fil = null, busy = "", err = "", built = "", level = "2-SEMI-STRICT", capture = true;
+  let have = "", step = "welcome", reopened = false, pob = null, fil = null, busy = "", err = "", built = "", level = "2-SEMI-STRICT", capture = true;
   const active = () => !!(S && S.setup && (S.setup.needed || reopened));
   const call = (body, label) => { busy = label || "Working…"; err = ""; render();
     return fetch("/api/setup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then(r => r.json())
@@ -12,30 +12,54 @@ const Setup = (() => {
   const levelName = l => l.slice(2).toLowerCase().replace(/(^|-)(\w)/g, (_, a, b) => (a ? " " : "") + b.toUpperCase()).replace("Semi Strict", "Semi-Strict");
   const val = k => (($(`[data-keep="${k}"]`) || {}).value || "").trim();
 
+  const mb = n => `${Math.round(n / 1e6)} MB`;
+  const progress = K => `<p><b>Downloading…</b> ${mb(K.job.done)} of ${mb(K.job.size)}</p><progress max="${K.job.size}" value="${K.job.done}"></progress>`;
+
   const PAGES = {
     welcome: () => `<h2>Welcome to PoE Companion</h2>
       <p>It prices the items you copy in game, keeps track of your map loot and tunes your loot filter. This setup takes about a minute, and <b>it won't search your PC, download prices or capture items until you say so</b>.</p>
       <h4>What it will ask you for</h4>
       <ul><li><b>Your league</b>, so prices are right.</li>
-        <li><b>Path of Building</b>, to read your character from a build you saved there. You can let the app look for it, or give the path yourself.</li>
+        <li><b>Path of Building</b>, if you have it, to read your character from a build you saved there. If you don't, you can use the app's own calculator.</li>
         <li><b>A loot filter</b> to start from: one you already use, or a free one from NeverSink.</li></ul>
       <h4>What it does on your PC</h4>
       <ul><li>It only reads your Path of Building files and filters. It never changes them. Your tuned filter is written as a separate file, <code>PoE Companion.filter</code>.</li>
         <li>Its own data stays in <code>${esc(S.setup.data_dir)}</code>.</li>
-        <li>It goes online for poe.ninja prices, for app updates on GitHub (checked each time it starts), for NeverSink's filter if you want it, and for the AI chat if you set that up.</li>
+        <li>It goes online for poe.ninja prices, for app updates on GitHub (checked each time it starts), for NeverSink's filter or the calculator if you want them, and for the AI chat if you set that up.</li>
         <li>It never asks for your Path of Exile login, and it doesn't touch the game.</li></ul>`,
     league: () => `<h2>Which league do you play?</h2><p>Used for prices from poe.ninja. You can change it any time on the Items tab.</p>
       <div class="suopts">${[...new Set([...S.leagues, S.league])].map(l => `<button data-su="league" data-v="${esc(l)}" class="${l === S.league ? "primary" : ""}">${l === S.league ? "✓ " : ""}${esc(l)}</button>`).join("")}</div>
       <div class="suin"><input type="text" data-keep="suleague" placeholder="Another league, spelled as on poe.ninja"><button data-su="leagueother">Use this</button></div>`,
-    pob: () => { const cs = S.setup.characters, has = p => cs.some(x => x.path === p), c = cs.find(x => x.league && x.league !== S.league);
-      return `<h2>Your character</h2><p>Path of Building (PoB) is the free build planner most players use. The app reads your gear, stats and passive tree from a build saved there, and reads the file again each time you save it. It doesn't contact pathofexile.com.</p>
+    pob: () => { const cs = S.setup.characters, has = p => cs.some(x => x.path === p), c = cs.find(x => x.league && x.league !== S.league), K = S.calc, core = K.files.core;
+      const mode = have || (S.setup.pob ? "yes" : K.source === "own" || K.job ? "own" : "");
+      const back = `<p><button class="mini" data-su="have" data-v="ask">← Back to the question</button></p>`;
+      const paste = `<h4>Paste a PoB code</h4><p>A PoB code is a build as a block of text. You can copy one from your character's page on <a href="https://poe.ninja/poe1/builds" target="_blank">poe.ninja</a>, if it's listed there ("Copy PoB code"), or from Path of Building on any PC (Import/Export Build → Generate → Copy).</p>
+        <textarea data-keep="sucode" rows="3" class="sucode" placeholder="Paste the code here" spellcheck="false"></textarea>
+        <div class="suin"><input type="text" data-keep="suname" maxlength="60" placeholder="Character name (optional)"><button data-su="code" class="primary">Add this character</button></div>
+        <div class="hint">The code is read on your PC and kept in the app's own folder. Nothing is uploaded. It's a snapshot, so paste a new one when your character changes.</div>`;
+      const added = cs.length ? `<h4>Added</h4>${cs.map(x => `<p class="suok">✓ <b>${esc(x.name)}</b> level ${esc(x.level)} ${esc(x.klass)}</p>`).join("")}` : "";
+      const league = c ? `<p><b>${esc(c.name)}</b> was imported from <b>${esc(c.league)}</b>, but you picked <b>${esc(S.league)}</b>. <button data-su="league" data-v="${esc(c.league)}" data-stay="1">Switch to ${esc(c.league)}</button></p>` : "";
+      if (!mode || mode === "ask") return `<h2>Do you have Path of Building?</h2><p>Path of Building (PoB) is a free build planner for PoE. It works out a character's damage and defences. This app uses it to show your gear, stats and passive tree.</p>
+        <div class="suopts"><button class="primary" data-su="have" data-v="yes">Yes, I have it</button><button data-su="have" data-v="no">No</button></div>${added}`;
+      if (mode === "no") return `<h2>Do you want to install it?</h2>
+        <div class="suchoice"><b>Install Path of Building</b><p>Best if you also want to plan builds yourself. You import your character there, and this app follows each time you save.</p>
+          <button data-su="getpob">Open the Path of Building website</button> <button data-su="have" data-v="yes">It's installed now</button>
+          <div class="hint">Opens <code>https://pathofbuilding.community</code> in your browser. You download and install it yourself.</div></div>
+        <div class="suchoice"><b>Use the one for this app</b><p>The same calculator, without its window, and only used by this app. You add your character by pasting a code.</p>
+          <button class="primary" data-su="have" data-v="own">Use this one</button><div class="hint">One extra download of ${mb(core.size)}. You can see the details before it starts.</div></div>${back}`;
+      if (mode === "own") return `<h2>The built-in calculator</h2>
+        ${K.source === "own" ? `<p class="suok">✓ Installed (Path of Building ${esc(K.version)})</p>` : K.job ? progress(K) : `<p>This is the calculator of Path of Building ${esc(K.version)}: free, open source (MIT licence), unchanged.</p>
+          <button class="primary" data-su="calcget" data-v="core">Download it (${mb(core.size)})</button>
+          <div class="hint">From <code>${esc(K.url)}calc-core.zip</code><br>Unpacked to <code>${esc(K.dir)}</code> (${mb(core.unpacked)}). It only runs when a character is calculated, and it doesn't go online.<br>A few timeless jewels need a bigger table (23 to 30 MB each). The app asks before getting one, and only if your build uses it.</div>`}
+        ${K.error ? `<p class="warn">${esc(K.error)}</p>` : ""}${paste}${added}${league}${back}`;
+      return `<h2>Your character</h2><p>The app reads your gear, stats and passive tree from a build saved in Path of Building, and reads the file again each time you save it. It doesn't contact pathofexile.com.</p>
       <div class="suopts"><button class="${pob ? "" : "primary"}" data-su="scanpob">Look for it for me</button></div>
       <div class="hint">Checks the usual install folders, Windows' list of installed programs, and <code>Documents\\Path of Building</code>. The pictures on the passive tree also come from your PoB folder.</div>
       <p class="or">or give the path yourself:</p>${pathRow("supob", "Path of Building folder, Builds folder or a build file", [["folder", "Browse…"]])}
       ${pob ? `${looked(pob)}
         ${pob.builds.length ? `<h4>Which builds are your characters? <small class="hint">Pick one or more.</small></h4><div class="sulist">${pob.builds.map(b => `<button data-su="char" data-v="${esc(b.path)}" class="${has(b.path) ? "primary" : ""}">${has(b.path) ? "✓ " : ""}<b>${esc(b.name)}</b> <small>Level ${esc(b.level)} ${esc(b.klass)}${b.league ? " · " + esc(b.league) : ""} · saved ${ago(b.time)}</small></button>`).join("")}</div>`
-        : `<p><b>${pob.install ? "Path of Building is installed" : pob.builds_dir ? "The Builds folder is there" : "Path of Building wasn't found"}</b>${pob.install || pob.builds_dir ? ", but there are no saved builds yet. In PoB: <b>Import/Export Build</b> → import your character → <b>Save</b>. Then look again." : `. You can <a href="https://pathofbuilding.community" target="_blank">get it here</a>, or skip this and add it later.`}</p>`}` : ""}
-      ${c ? `<p><b>${esc(c.name)}</b> was imported from <b>${esc(c.league)}</b>, but you picked <b>${esc(S.league)}</b>. <button data-su="league" data-v="${esc(c.league)}" data-stay="1">Switch to ${esc(c.league)}</button></p>` : ""}`; },
+        : `<p><b>${pob.install ? "Path of Building is installed" : pob.builds_dir ? "The Builds folder is there" : "Path of Building wasn't found"}</b>${pob.install || pob.builds_dir ? ", but there are no saved builds yet. In PoB: <b>Import/Export Build</b> → import your character → <b>Save</b>. Then look again." : `. Give its path above, or <button class="mini" data-su="have" data-v="no">see the other options</button>`}</p>`}` : ""}
+      ${added}${league}<details class="supaste" data-sec="supaste" ${secState.supaste ? "open" : ""}><summary>Or paste a PoB code</summary>${paste}</details>${back}`; },
     filter: () => `<h2>Your loot filter</h2><p>The app starts from a filter and adds your changes on top. The original stays as it is.</p>
       ${S.setup.filter ? `<p class="suok">✓ Starting from <b>${esc(S.setup.filter)}</b></p>` : ""}
       <h4>I already have a filter</h4>
@@ -74,6 +98,11 @@ const Setup = (() => {
     if (a === "finish") return done(false);
     if (a === "league") return call({ op: "league", league: v }, "Saving…").then(() => render());
     if (a === "leagueother") return call({ op: "league", league: val("suleague") }, "Saving…").then(() => render());
+    if (a === "have") { have = v; err = ""; render(); return window.scrollTo(0, 0); }
+    if (a === "getpob") return call({ op: "open_pob_page" }, "Opening your browser…").then(() => render());
+    if (a === "calcget") return call({ op: "calc_get", part: v }, "Starting the download…").then(() => render());
+    if (a === "code") return call({ op: "code", code: val("sucode"), name: val("suname") }, "Reading the code…").then(r => { if (r.ok) { charSel = r.who; localStorage.setItem("charSel", r.who);
+      for (const k of ["sucode", "suname"]) { const el = $(`[data-keep="${k}"]`); if (el) el.value = ""; } } render(); });
     if (a === "scanpob") return call({ op: "scan_pob" }, "Looking for Path of Building…").then(setPob);
     if (a === "char") { const on = !S.setup.characters.some(x => x.path === v); return call({ op: "character", path: v, on }, "Reading the build…").then(r => { if (r.ok && on) { charSel = r.who; localStorage.setItem("charSel", r.who); } render(); }); }
     if (a === "scanfilters") return call({ op: "scan_filters" }, "Looking for filters…").then(setFil);

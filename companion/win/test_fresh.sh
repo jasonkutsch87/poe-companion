@@ -32,6 +32,7 @@ export WINEPREFIX=$HOME/.local/share/wine-pybuild WINEDEBUG=-all WINEDLLOVERRIDE
 export COMPANION_PORT=$PORT COMPANION_WINDOW=external
 COMPANION_DATA=$(winepath -w "$F/data" 2>/dev/null); COMPANION_DOCUMENTS=$(winepath -w "$F/documents" 2>/dev/null)
 export COMPANION_DATA COMPANION_DOCUMENTS
+if [ -f dist/calc/calc-core.zip ]; then COMPANION_CALC_DIR=$(winepath -w "$PWD/dist/calc" 2>/dev/null); export COMPANION_CALC_DIR; fi   # the calculator "download" comes from this PC
 if [ -d "$F/pob" ]; then COMPANION_POB=$(winepath -w "$F/pob" 2>/dev/null); export COMPANION_POB; fi
 nice -n 10 wine "$F/app/python/pythonw.exe" "$(winepath -w "$F/app/app/companion_win.py" 2>/dev/null)" >"$F/run.log" 2>&1 &
 trap 'stop_app; rm -f build/fresh.pid' EXIT

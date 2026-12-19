@@ -61,7 +61,7 @@ SETTINGS_FILE = os.path.join(DATA, "settings.json")
 OVERLAY_FILE = os.path.join(DATA, "overlay.json")
 PORT = int(os.environ.get("COMPANION_PORT") or 8787)
 DEBUG = bool(os.environ.get("COMPANION_DEBUG"))
-HOTKEYS = {"toggle": "<Ctrl><Shift>F9", "shot": "<Ctrl><Shift>F10", "run": "<Ctrl><Shift>F8"}
+HOTKEYS = {"toggle": "<Ctrl><Shift>F9", "shot": "<Ctrl><Shift>F10", "run": "<Ctrl><Shift>F8", "gem": "<Ctrl>d"}
 OUTPUT_NAME = "PoE Companion.filter"
 SETTINGS_DEFAULT = {"league": "Covens", "capture": True}
 
@@ -83,9 +83,11 @@ poe_price = load_module("poe_price", os.path.join(TOOLS, "poe_price.py"))
 filter_build = load_module("filter_build", os.path.join(TOOLS, "filter_build.py"))
 ai_chat = load_module("ai_chat", os.path.join(RES, "ai_chat.py"))
 setup_scan = load_module("setup_scan", os.path.join(RES, "setup_scan.py"))
+calc_mod = load_module("calc", os.path.join(RES, "calc.py"))
 SHARED = RES if os.path.exists(os.path.join(RES, "pob_save.py")) else os.path.join(HERE, "..")   # next to us in the zip, one up in the repo
 char_tree = load_module("char_tree", os.path.join(SHARED, "char_tree.py"))
 pob_save = load_module("pob_save", os.path.join(SHARED, "pob_save.py"))
+gem_ocr = load_module("gem_ocr", os.path.join(SHARED, "gem_ocr.py"))
 
 
 def app_version():
@@ -144,11 +146,13 @@ def char_id(path):
 
 
 def icon_dirs():
-    """Passive tree icons come from the player's own Path of Building folder, if we know it."""
+    """Passive tree icons come from the player's own Path of Building folder, or from the calculator download."""
     inst = (SETTINGS.get("pob") or {}).get("install")
-    return [os.path.join(inst, "TreeData")] if inst else []
+    own = APP.calc.dir if APP and APP.calc.has("core") else None
+    return [os.path.join(d, "TreeData") for d in (inst, own) if d]
 
 
+PASTED = os.path.join(DATA, "builds")   # builds added by pasting a PoB code
 SETTINGS.setdefault("characters", [])   # paths of the PoB builds shown on the Characters tab
 TREE = char_tree.CharTree(DATA, icon_dirs)
 SAVES = pob_save.Builds(TREE)
@@ -224,6 +228,11 @@ if WIN:
         r = mi.rcMonitor
         return {"x": r.left, "y": r.top, "w": r.right - r.left, "h": r.bottom - r.top, "primary": bool(mi.dwFlags & 1),
                 "name": mi.szDevice.replace("\\\\.\\", "")}
+
+    def cursor_pos():
+        pt = wintypes.POINT()
+        user32.GetCursorPos(ctypes.byref(pt))
+        return pt.x, pt.y
 
     def monitor_under_mouse():
         pt = wintypes.POINT()
@@ -342,6 +351,9 @@ if WIN:
             fh.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
                      + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
 else:
+    def cursor_pos():
+        return 960, 540
+
     def monitor_under_mouse():
         return {"x": 0, "y": 0, "w": 1920, "h": 1080, "primary": True, "name": "Test"}
 
@@ -434,10 +446,14 @@ class Toast:
         fb = F(family="Segoe UI", size=-round(23 * s), weight="bold")
         ft = F(family="Segoe UI", size=-round(17 * s), weight="bold")
         fd = F(family="Segoe UI", size=-round(13 * s))
-        W, px, py, gap = round(400 * s), round(16 * s), round(12 * s), round(14 * s)
+        W, px, py, gap = round((470 if "\n" in detail else 400) * s), round(16 * s), round(12 * s), round(14 * s)
         bw = max(fb.measure(v) for v in ("KEEP", "JUNK", "MID", "RUN"))
         tx = px + bw + gap
-        th, dh = ft.metrics("linespace"), (fd.metrics("linespace") + round(2 * s)) if detail else 0
+        lines = detail.split("\n") if "\n" in detail else None   # gems: BASE / YOURS, one price per line
+        fp = F(family="Segoe UI", size=-round(16 * s), weight="bold")
+        fn = F(family="Segoe UI", size=-round(11 * s))
+        lh = max(fd.metrics("linespace"), fp.metrics("linespace")) + round(2 * s)
+        th, dh = ft.metrics("linespace"), (len(lines) * lh if lines else (fd.metrics("linespace") + round(2 * s)) if detail else 0)
         H = 2 * py + th + dh
         cv.delete("all")
         r, x1, y1 = round(10 * s), W - 2, H - 2
@@ -445,7 +461,17 @@ class Toast:
         cv.create_polygon(pts, smooth=True, fill="#0f1217", outline=col, width=max(2, round(3 * s)))
         cv.create_text(px, H / 2, text=verdict, fill=col, font=fb, anchor="w")
         cv.create_text(tx, py, text=self._fit(ft, title, W - tx - px), fill="#e6edf3", font=ft, anchor="nw")
-        if detail:
+        if lines:
+            for i, l in enumerate(lines):
+                y0 = py + th + round(2 * s) + i * lh + lh / 2
+                head, _, rest = l.partition(":  ")
+                price, _, note = rest.partition("   ")
+                x = tx
+                for text, font, colour in ((head + (":  " if rest else ""), fd, "#b1bac4"), (price, fp, "#e6edf3"), (("   " + note) if note else "", fn, "#8b949e")):
+                    if text:
+                        cv.create_text(x, y0, text=self._fit(font, text, max(10, W - x - px)), fill=colour, font=font, anchor="w")
+                        x += font.measure(text)
+        elif detail:
             cv.create_text(tx, py + th + round(2 * s), text=self._fit(fd, detail, W - tx - px), fill="#b1bac4", font=fd, anchor="nw")
         size = (round(W / s), round(H / s))
         if self.last_size != size:
@@ -606,6 +632,10 @@ class Companion:
         self.toast.on_shown = self.bump
         self.chat = ai_chat.Chat(DATA, app_version(), AI_TOOLS, self.ai_tool, self.league)
         self.chat.bump = self.bump
+        self.calc = calc_mod.Calc(DATA, load_json(os.path.join(RES, "calc.json"), {}), os.path.join(SHARED, "pob_host.py"),
+                                  f"PoE-Companion/{app_version()} (+https://github.com/jasonkutsch87/poe-companion; calculator)",
+                                  lambda: (SETTINGS.get("pob") or {}).get("install"), self.bump, self.add_log)
+        self.calc_notes = {}   # pasted build -> {"error", "missing"} of its last calculation
         self.monitors = monitors()
         if WIN:
             try:
@@ -615,7 +645,8 @@ class Companion:
             threading.Thread(target=watch_clipboard, args=(self.on_clip,), daemon=True).start()
             binds = {"toggle": (HOTKEYS["toggle"], lambda: self.set_capture(not self.capture, toast=True)),
                      "shot": (HOTKEYS["shot"], lambda: self.screenshot(toast=True)),
-                     "run": (HOTKEYS["run"], lambda: self.new_run(toast=True))}
+                     "run": (HOTKEYS["run"], lambda: self.new_run(toast=True)),
+                     "gem": (HOTKEYS["gem"], self.read_gem)}
             threading.Thread(target=hotkey_loop, args=(binds, self._hotkeys_done), daemon=True).start()
 
     def _hotkeys_done(self, ok):
@@ -693,7 +724,8 @@ class Companion:
         if qty > 1:
             name += f"  ×{qty}"
         if "price_c" in e:
-            self.toast.show(verdict_for(e["price_c"] * qty), name, f"{e.get('price')}  ·  poe.ninja")
+            p = e.get("price") or ""
+            self.toast.show(verdict_for(e["price_c"] * qty), name, p if "\n" in p else f"{p}  ·  poe.ninja")
         elif e.get("price"):
             self.toast.show("?", name, e["price"])
         else:
@@ -716,7 +748,11 @@ class Companion:
             with self.price_lock:
                 rows = self._all_rows(league, "")   # all of them: the matcher loosens to base / unid uniques
             m = poe_price.match(rows, e.get("name") or "", e.get("base") or "", e.get("text", ""))   # exact, else loosened
-            if m:
+            p = poe_price.item_props(e.get("text", ""))
+            g = p["level"] is not None and poe_price.gem_prices(rows, e.get("name") or "", p["level"], p["quality"], p["corrupted"])
+            if g:   # gems: fresh (1/0) and as it is
+                self.store.update(eid, price=g["text"], price_src="poe.ninja", price_c=g["chaos"], price_unit=g["chaos"], stack=1, price_how="exact", price_hi=None)
+            elif m:
                 lo = m["row"]
                 n = e.get("stack") or parse_item(e.get("text", "")).get("stack") or 1
                 unit = lo[3] or 0
@@ -737,6 +773,52 @@ class Companion:
         self.bump()
         if toast:
             self.toast_item(self.store.get(eid) or e)
+
+    def read_gem(self, at=None, png=None):
+        """Hotkey: read the gem tooltip under the mouse from the screen (the Divine Font's gems can't be copied) and price it.
+        at/png: for testing, a picture and the mouse position in it."""
+        try:
+            path = png
+            if not png:
+                x, y = cursor_pos()
+                g = monitor_under_mouse()
+                x0, y0 = max(g["x"], x - 700), max(g["y"], y - 900)
+                x1, y1 = min(g["x"] + g["w"], x + 700), min(g["y"] + g["h"], y + 300)
+                path = os.path.join(DATA, "gem-last.png")   # overwritten each time; kept to check a bad read
+                if WIN:
+                    write_png(path, x1 - x0, y1 - y0, grab_screen(x0, y0, x1 - x0, y1 - y0))
+                else:
+                    from PIL import ImageGrab
+                    ImageGrab.grab(bbox=(x0, y0, x1, y1)).save(path)
+                at = (x - x0, y - y0)
+            self.toast.show("…", "Reading the gem", "")
+            threading.Thread(target=self._price_gem, args=(path, at), daemon=True).start()
+        except Exception as ex:
+            self.toast.show("?", "Gem reader failed", str(ex)[:60])
+            self.add_log(f"Gem reader failed: {ex}")
+
+    def _price_gem(self, path, cursor):
+        try:
+            with self.price_lock:
+                rows = poe_price.stash(self.league(), "SkillGem", "")
+            if not rows:
+                self.toast.show("?", "No gem prices", f"poe.ninja didn't answer ({self.league()})")
+                return
+            hit = gem_ocr.find_gem(path, {r[1] for r in rows}, cursor)
+            if not hit:
+                self.toast.show("?", "No gem name found", "Hover the gem so its tooltip shows")
+                self.add_log("Gem reader: no gem name found")
+                return
+            name = hit["name"]
+            g = poe_price.gem_prices(rows, name, hit.get("level"), hit.get("quality") or 0, hit.get("corrupted"))
+            if not g:
+                self.toast.show("?", name, f"no poe.ninja price ({self.league()})")
+                return
+            self.toast.show(verdict_for(g["chaos"]), name, g["text"])
+            self.add_log(f"Gem reader: {name}: " + g["text"].replace("\n", " / "))
+        except Exception as ex:
+            self.toast.show("?", "Gem reader failed", str(ex)[:60])
+            self.add_log(f"Gem reader failed: {ex}")
 
     def screenshot(self, toast=False):
         try:
@@ -999,6 +1081,8 @@ class Companion:
             return dict(r, ok=True)
         if op == "character":
             chars = [p for p in SETTINGS["characters"] if p != path]
+            if not body.get("on") and path in SETTINGS["characters"] and self.is_pasted(path) and os.path.exists(path):
+                os.remove(path)   # our own copy
             if body.get("on"):
                 if not setup_scan.read_build(path):
                     return {"ok": False, "error": "That file isn't a Path of Building build for PoE 1."}
@@ -1006,6 +1090,15 @@ class Companion:
             SETTINGS["characters"] = chars
             save_json(SETTINGS_FILE, SETTINGS)
             return {"ok": True, "who": char_id(path)}
+        if op == "code":
+            return self.add_code(body.get("code"), body.get("name"), body.get("who"))
+        if op == "calc_get":
+            return {"ok": self.calc.download(body.get("part"), self.recalc)}
+        if op == "calc_remove":
+            return {"ok": self.calc.remove()}
+        if op == "open_pob_page":
+            open_url("https://pathofbuilding.community")
+            return {"ok": True}
         if op == "league":
             league = str(body.get("league") or "").strip()[:60]
             if not league:
@@ -1084,6 +1177,77 @@ class Companion:
             return {"ok": True}
         return {"ok": False, "error": "unknown op"}
 
+    # ---- builds added by pasting a PoB code, and the calculator (calc.py)
+    def is_pasted(self, path):
+        return os.path.dirname(os.path.abspath(path)) == os.path.abspath(PASTED)
+
+    def add_code(self, code, name, who):
+        """who: an already added pasted build to replace."""
+        old = next((p for p in SETTINGS["characters"] if char_id(p) == who and self.is_pasted(p)), None)
+        os.makedirs(PASTED, exist_ok=True)
+        tmp = os.path.join(PASTED, "new.tmp")
+        try:
+            xml = calc_mod.decode(code)
+            with open(tmp, "w", encoding="utf-8", newline="") as fh:
+                fh.write(xml)
+            b = pob_save.load(tmp)
+            name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", name or "").strip(" .")[:60] or f"{b['klass']} level {b['level']}"
+            path, n = old or os.path.join(PASTED, name + ".xml"), 2
+            while not old and os.path.exists(path):
+                path, n = os.path.join(PASTED, f"{name} ({n}).xml"), n + 1
+            os.replace(tmp, path)
+        except (ValueError, OSError) as ex:
+            return {"ok": False, "error": str(ex)}
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        if path not in SETTINGS["characters"]:
+            SETTINGS["characters"].append(path)
+            save_json(SETTINGS_FILE, SETTINGS)
+        self.add_log(f"{'Updated' if old else 'Added'} {os.path.basename(path)[:-4]} from a pasted PoB code")
+        self.calc_notes.pop(path, None)
+        self.recalc([path])
+        return {"ok": True, "who": char_id(path)}
+
+    def recalc(self, paths=None):
+        """Calculate the stats of pasted builds (builds saved in PoB already have PoB's own numbers)."""
+        paths = [p for p in (paths or SETTINGS["characters"]) if self.is_pasted(p)]
+        if not paths or not self.calc.folder():
+            return
+
+        def run():
+            for p in paths:
+                self.busy["calc"] = f"Calculating {os.path.basename(p)[:-4]}"
+                self.bump()
+                try:
+                    with open(p, encoding="utf-8") as fh:
+                        xml = fh.read()
+                    r = self.calc.run({"op": "recalc", "xml": xml})
+                    if r.get("xml") and not r["missing"]:
+                        with open(p, encoding="utf-8") as fh:
+                            same = fh.read() == xml
+                        if same:   # not replaced or removed meanwhile
+                            with open(p + ".tmp", "w", encoding="utf-8", newline="") as fh:
+                                fh.write(r["xml"])
+                            os.replace(p + ".tmp", p)
+                    self.calc_notes[p] = {"error": r.get("error") or "", "missing": r["missing"]}
+                    if r.get("error") and not r["missing"]:
+                        self.add_log(f"Couldn't calculate {os.path.basename(p)[:-4]}: {r['error'].strip()}")
+                except Exception as ex:
+                    self.calc_notes[p] = {"error": str(ex), "missing": []}
+            self.busy.pop("calc", None)
+            self.bump()
+        threading.Thread(target=run, daemon=True).start()
+
+    def chars_state(self):
+        out = {}
+        for p in SETTINGS["characters"]:
+            d = out[char_id(p)] = SAVES.char(p, char_id(p))
+            if self.is_pasted(p):
+                note = self.calc_notes.get(p) or {}
+                d.update(pasted=True, calc_error=note.get("error") or "", calc_missing=note.get("missing") or [])
+        return out
+
     # ---- misc
     def add_log(self, msg):
         print(time.strftime("%H:%M:%S"), msg)
@@ -1142,7 +1306,7 @@ class Companion:
     def state(self):
         with self.store.lock:
             items = list(self.store.entries[:200])
-        return {"capture": self.capture, "items": items, "board": [], "chars": {char_id(p): SAVES.char(p, char_id(p)) for p in SETTINGS["characters"]}, "busy": self.busy, "log": self.log,
+        return {"capture": self.capture, "items": items, "board": [], "chars": self.chars_state(), "calc": self.calc.state(), "busy": self.busy, "log": self.log,
                 "hotkeys": HOTKEYS, "hotkeys_ok": self.hotkeys_ok, "loc": {"calibrating": None, "done": []},
                 "session": self.session, "league": self.league(), "leagues": self.LEAGUES, "filter": self.filter_state(), "features": {"claude": False, "chars": True, "location": False, "ai": True}, "ai": self.chat.state(), "setup": self.setup_state(),
                 "overlay": {"conf": self.toast.conf, "size": self.toast.last_size, "margin": TOAST_MARGIN, "monitors": self.monitors}}
@@ -1270,6 +1434,8 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=APP.price_ninja, args=(body.get("id", ""),), daemon=True).start()
         elif path == "/api/debug/clip" and DEBUG:
             APP.on_clip(body.get("text", ""))
+        elif path == "/api/debug/gem" and DEBUG:   # {"png": path, "x": .., "y": ..}: Ctrl+D on a saved picture
+            APP.read_gem(at=(body.get("x", 0), body.get("y", 0)), png=body.get("png"))
         else:
             return self._send(404, {"error": "unknown"})
         APP.bump()

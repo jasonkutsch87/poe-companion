@@ -153,6 +153,34 @@ def match(rows, name, base="", text=""):
     return None
 
 
+def _lq(r):
+    e = r[2] or ""
+    lv, q = re.search(r"\bL(\d+)\b", e), re.search(r"\bQ(\d+)\b", e)
+    return f"{lv.group(1) if lv else 1}/{q.group(1) if q else 0}"
+
+
+def gem_prices(rows, name, level=None, quality=0, corrupted=False):
+    """A gem's price twice, one line each: BASE (level 1, no quality) and YOURS (the given level/quality).
+    Returns None or {"text", "chaos"}; chaos = YOURS (BASE without a level).
+    poe.ninja only prices some variants (1/0, 20/20, 21/20c ...): the nearest one is used and named after "≈"."""
+    c = [r for r in rows if r[1].lower() == (name or "").lower() and r[3] is not None]
+    if not c:
+        return None
+    fmt = lambda v: f"{v:.1f} chaos" if v < 10 and round(v) != v else f"{v:.0f} chaos"
+    fresh = {"links": 0, "level": 1, "quality": 0, "corrupted": False}
+    b = _best(c, fresh)
+    text = f"BASE (lvl 1 / Q 0):  {fmt(b[3])}" + ("" if _score(b, fresh) == 0 else f"   ≈ price of {_lq(b)}")
+    chaos = b[3]
+    if level is None:
+        text += "\nYOURS: level not read"
+    elif (level, quality, corrupted) != (1, 0, False):
+        want = {"links": 0, "level": level, "quality": quality, "corrupted": corrupted}
+        m = _best(c, want)
+        text += f"\nYOURS (lvl {level} / Q {quality}{', corrupted' if corrupted else ''}):  {fmt(m[3])}" + ("" if _score(m, want) == 0 else f"   ≈ price of {_lq(m)}")
+        chaos = m[3]
+    return {"text": text, "chaos": chaos}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("query")

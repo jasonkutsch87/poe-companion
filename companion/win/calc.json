@@ -1,0 +1,42 @@
+{
+ "version": "2.69.0",
+ "tree": "3_30",
+ "url": "https://github.com/jasonkutsch87/poe-companion/releases/download/calc-2.69.0/",
+ "files": {
+  "core": {
+   "size": 31746465,
+   "sha256": "2ff1dd5c3f4c0bd7482fd4b29973542ff5e0c663f31425f6c5ead53b28f6d198",
+   "unpacked": 215310556
+  },
+  "AbyssAmanamu": {
+   "size": 28611677,
+   "sha256": "aed02af4e7f0c6b9808beb5760bb51d7e09b15a225d13e44d0f6bd5fbbb6626e",
+   "unpacked": 28610659
+  },
+  "AbyssKurgal": {
+   "size": 29420018,
+   "sha256": "75628fbf96a0d80b5333562628af96969d201956c3d44a79069ce3818ea7d41a",
+   "unpacked": 29419012
+  },
+  "AbyssTecrod": {
+   "size": 29787451,
+   "sha256": "0615cd18ebc0d62aaf28c957a6af4315ffd94d8a4e11b802c3665bd31f6c5e7f",
+   "unpacked": 29786445
+  },
+  "AbyssUlaman": {
+   "size": 29286949,
+   "sha256": "cbdf1347f02b9d90daef29706b4b70d3f82f8999a8837a5d189139c99a9e3f48",
+   "unpacked": 29285943
+  },
+  "AbyssZorath": {
+   "size": 27603606,
+   "sha256": "44f6fd4e11ca84724e37e4f55ab3b3c6e64b9e3741d6d98a0a426384f9d6e882",
+   "unpacked": 27602600
+  },
+  "GloriousVanity": {
+   "size": 22830617,
+   "sha256": "e617b4ddd294d12134b80a2f8bbb2567b4429739f8009ef18415fe3525e80565",
+   "unpacked": 22829745
+  }
+ }
+}

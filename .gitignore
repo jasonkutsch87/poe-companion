@@ -7,6 +7,11 @@
 /companion/backup/
 /companion/win/build/
 /companion/win/dist/
+# the website isn't published yet (2026-12-19): keep its source private for now
+/companion/site/
+/companion/site_test.py
+/companion/site_log.py
+/companion/price-window-test/
 /companion/win/build_exe.sh
 !/tools/
 /tools/*

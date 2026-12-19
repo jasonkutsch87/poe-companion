@@ -42,7 +42,7 @@ LOC_STICKY = 900           # seconds a clean header reading stays valid when the
 CALIB = {"inventory": ("R", "inventory"), "stash": ("L", "stash"), "guild": ("L", "guild stash")}
 STATE_F = os.path.join(DATA, "state.json")
 PORT = 8787
-HOTKEYS = {"toggle": "<Ctrl><Shift>F9", "shot": "<Ctrl><Shift>F10", "ask": "<Ctrl><Shift>F11", "run": "<Ctrl><Shift>F8"}  # not <Super>: Cinnamon grabs the keyboard while Super is held
+HOTKEYS = {"toggle": "<Ctrl><Shift>F9", "shot": "<Ctrl><Shift>F10", "ask": "<Ctrl><Shift>F11", "run": "<Ctrl><Shift>F8", "gem": "<Ctrl>d"}  # not <Super>: Cinnamon grabs the keyboard while Super is held
 CHARS_FILE = os.path.join(DATA, "chars.json")   # {"who": "CharacterName"}: kept out of the repo
 try:
     with open(CHARS_FILE) as _fh:
@@ -65,6 +65,7 @@ poe_price = load_module("poe_price", os.path.join(ROOT, "tools", "poe_price.py")
 filter_build = load_module("filter_build", os.path.join(ROOT, "tools", "filter_build.py"))
 char_tree = load_module("char_tree", os.path.join(ROOT, "companion", "char_tree.py"))
 TREE = char_tree.CharTree(ROOT)
+gem_ocr = load_module("gem_ocr", os.path.join(ROOT, "companion", "gem_ocr.py"))
 pob_save = load_module("pob_save", os.path.join(ROOT, "companion", "pob_save.py"))
 SAVES = pob_save.Builds(TREE)
 POB_BUILDS = os.environ.get("COMPANION_POB_BUILDS") or os.path.expanduser(
@@ -154,7 +155,7 @@ class Toast:
         self.badge = Gtk.Label(); self.badge.set_width_chars(5)
         col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         self.title = Gtk.Label(xalign=0); self.title.set_ellipsize(Pango.EllipsizeMode.END); self.title.set_max_width_chars(30)
-        self.detail = Gtk.Label(xalign=0); self.detail.set_ellipsize(Pango.EllipsizeMode.END); self.detail.set_max_width_chars(36)
+        self.detail = Gtk.Label(xalign=0); self.detail.set_ellipsize(Pango.EllipsizeMode.END); self.detail.set_max_width_chars(50)
         col.pack_start(self.title, False, False, 0); col.pack_start(self.detail, False, False, 0)
         box.pack_start(self.badge, False, False, 0); box.pack_start(col, True, True, 0)
         w.add(box)
@@ -213,7 +214,19 @@ class Toast:
         self.color = VERDICT_STYLE.get(verdict, "#58a6ff")
         self.badge.set_markup(f'<span size="{pt(17)}" weight="bold" foreground="{self.color}">{esc(verdict)}</span>')
         self.title.set_markup(f'<span size="{pt(13)}" weight="bold" foreground="#e6edf3">{esc(title)}</span>')
-        self.detail.set_markup(f'<span size="{pt(10)}" foreground="#b1bac4">{esc(detail)}</span>')
+        if "\n" in detail:   # one price per line (gems: BASE / YOURS), the price itself big and bright
+            def line(l):
+                head, _, rest = l.partition(":  ")
+                if not rest:
+                    return f'<span size="{pt(11)}" foreground="#b1bac4">{esc(l)}</span>'
+                price, _, note = rest.partition("   ")
+                return (f'<span size="{pt(11)}" foreground="#b1bac4">{esc(head)}:  </span><span size="{pt(13)}" weight="bold" foreground="#e6edf3">{esc(price)}</span>'
+                        + (f'<span size="{pt(9)}" foreground="#8b949e">   {esc(note)}</span>' if note else ""))
+            self.detail.set_ellipsize(Pango.EllipsizeMode.NONE)
+            self.detail.set_markup("\n".join(line(l) for l in detail.split("\n")))
+        else:
+            self.detail.set_ellipsize(Pango.EllipsizeMode.END)
+            self.detail.set_markup(f'<span size="{pt(10)}" foreground="#b1bac4">{esc(detail)}</span>')
         self.detail.set_visible(bool(detail))
         self.win.resize(1, 1)
         self.win.show_all()
@@ -498,6 +511,7 @@ class Companion:
         ok["shot"] = Keybinder.bind(HOTKEYS["shot"], lambda *_: self.screenshot(toast=True))
         ok["ask"] = Keybinder.bind(HOTKEYS["ask"], lambda *_: self.ask_latest(toast=True))
         ok["run"] = Keybinder.bind(HOTKEYS["run"], lambda *_: self.new_run(toast=True))
+        ok["gem"] = Keybinder.bind(HOTKEYS["gem"], lambda *_: self.read_gem())
         self.hotkeys_ok = ok
         bad = [HOTKEYS[k] for k, v in ok.items() if not v]
         if bad:
@@ -872,7 +886,8 @@ class Companion:
         if qty > 1:
             name += f"  ×{qty}"
         if "price_c" in e:
-            self.toast.show(verdict_for(e["price_c"] * qty), name, f"{e.get('price')}  ·  poe.ninja")
+            p = e.get("price") or ""
+            self.toast.show(verdict_for(e["price_c"] * qty), name, p if "\n" in p else f"{p}  ·  poe.ninja")
         elif e.get("price"):
             self.toast.show("?", name, e["price"])
         else:
@@ -897,7 +912,11 @@ class Companion:
             for t in poe_price.EXCHANGE + poe_price.STASH:
                 rows += (poe_price.exchange(league, t, "") if t in poe_price.EXCHANGE else poe_price.stash(league, t, "")) or []
             m = poe_price.match(rows, e.get("name") or "", e.get("base") or "", e.get("text", ""))   # exact, else loosened
-            if m:
+            p = poe_price.item_props(e.get("text", ""))
+            g = p["level"] is not None and poe_price.gem_prices(rows, e.get("name") or "", p["level"], p["quality"], p["corrupted"])
+            if g:   # gems: fresh (1/0) and as it is
+                self.store.update(eid, price=g["text"], price_src="poe.ninja", price_c=g["chaos"], price_unit=g["chaos"], stack=1, price_how="exact", price_hi=None)
+            elif m:
                 lo = m["row"]
                 n = e.get("stack") or parse_item(e.get("text", "")).get("stack") or 1
                 unit = lo[3] or 0
@@ -936,6 +955,45 @@ class Companion:
                 notify("Screenshot saved")
             return False
         GLib.idle_add(do)
+
+    def read_gem(self):
+        """Hotkey: read the gem tooltip under the mouse from the screen (the Divine Font's gems can't be copied) and price it."""
+        if not gem_ocr.available():
+            self.toast.show("?", "Can't read the screen", "tesseract isn't installed")
+            return
+        disp = Gdk.Display.get_default()
+        _scr, x, y = disp.get_default_seat().get_pointer().get_position()
+        mon = disp.get_monitor_at_point(x, y).get_geometry()
+        x0, y0 = max(mon.x, x - 700), max(mon.y, y - 900)
+        x1, y1 = min(mon.x + mon.width, x + 700), min(mon.y + mon.height, y + 300)
+        pb = Gdk.pixbuf_get_from_window(Gdk.get_default_root_window(), x0, y0, x1 - x0, y1 - y0)
+        path = os.path.join(DATA, "gem-last.png")   # overwritten each time; kept to check a bad read
+        pb.savev(path, "png", [], [])
+        self.toast.show("…", "Reading the gem", "")
+        threading.Thread(target=self._price_gem, args=(path, (x - x0, y - y0)), daemon=True).start()
+
+    def _price_gem(self, path, cursor):
+        try:
+            rows = poe_price.stash(self.league(), "SkillGem", "")
+            if not rows:
+                self.toast.show("?", "No gem prices", f"poe.ninja didn't answer ({self.league()})")
+                return
+            hit = gem_ocr.find_gem(path, {r[1] for r in rows}, cursor)
+            if not hit:
+                self.toast.show("?", "No gem name found", "Hover the gem so its tooltip shows")
+                self.add_log("Gem reader: no gem name found (data/companion/gem-last.png)")
+                return
+            name = hit["name"]
+            g = poe_price.gem_prices(rows, name, hit.get("level"), hit.get("quality") or 0, hit.get("corrupted"))
+            if not g:
+                self.toast.show("?", name, f"no poe.ninja price ({self.league()})")
+                return
+            detail = g["text"]
+            self.toast.show(verdict_for(g["chaos"]), name, detail)
+            self.add_log(f"Gem reader: {name} (read \"{hit['read']}\") {detail}")
+            self.bump()
+        except Exception as ex:
+            self.toast.show("?", "Gem reader failed", str(ex)[:60])
 
     def ask_latest(self, toast=False):
         e = self.store.latest()

@@ -436,22 +436,32 @@ function renderTree(c) {
     ${(S.features || {}).claude === false ? "" : `<div class="secacts"><button data-planask="tree">Ask Claude to review the tree</button></div>`}`;
 }
 
+// a character added by pasting a PoB code: how to update it, and what its calculation still needs
+function renderPasted(c) {
+  const K = S.calc, mb = n => Math.round(n / 1e6) + " MB", words = s => s.replace(/([a-z])([A-Z])/g, "$1 $2"), need = c.calc_missing.filter(j => K.files[j]);
+  const row = !K.source ? (K.job ? `Downloading the calculator… ${mb(K.job.done)} of ${mb(K.job.size)}` : `${c.stats ? "These stats came with the code." : "This code has no stats."} To calculate them here, <button class="mini" data-setupopen="pob">set up the calculator</button>`)
+    : S.busy.calc ? esc(S.busy.calc) + "…" : K.job ? `Downloading ${esc(words(K.job.part))}… ${mb(K.job.done)} of ${mb(K.job.size)}`
+    : need.length ? `This build uses a timeless jewel (${need.map(words).map(esc).join(", ")}) whose table isn't downloaded, so the stats aren't recalculated. ${need.map(j => `<button class="mini" data-calcget="${esc(j)}" title="From ${esc(K.url)}calc-${esc(j)}.zip">Download ${esc(words(j))} (${mb(K.files[j].size)})</button>`).join(" ")}`
+    : c.calc_error ? `<span class="warn">The stats couldn't be calculated: ${esc(c.calc_error.split("\n").filter(l => l.trim() && l.trim() !== "Error:")[0] || "")}</span>` : "";
+  return `<div class="hint" style="margin:-4px 0 10px">${row ? `<div>${row}</div>` : ""}${K.error ? `<div class="warn">${esc(K.error)}</div>` : ""}<div class="suin"><input type="text" data-keep="recode" placeholder="Character changed? Paste a new PoB code here" spellcheck="false"><button data-recode="${esc(c.who)}">Update</button></div></div>`;
+}
+
 function renderChars() {
   const all = Object.values(S.chars); 
-  if (!all.length) return `<div class="empty"><b>No characters yet.</b>${S.setup ? `<br><br>The app shows a character from a build you saved in Path of Building: gear, stats and passive tree.<br>It updates by itself each time you save the build there.<br><br><button class="primary" data-setupopen="pob">Add a character</button>` : ""}</div>`;
+  if (!all.length) return `<div class="empty"><b>No characters yet.</b>${S.setup ? `<br><br>The app shows a character from Path of Building: gear, stats and passive tree.<br>You can use a build you saved there, or paste a PoB code.<br><br><button class="primary" data-setupopen="pob">Add a character</button>` : ""}</div>`;
   const c = S.chars[charSel] || all[0], st = c.stats || {}, busy = S.busy["refresh_" + c.who] || S.busy["recalc_" + c.who];
   const res = (k, cls, label) => `<div class="stat ${cls}"><div class="k">${label}</div><div class="v">${fmt(st[k])}%${st[k + "Total"] != null && st[k + "Total"] !== st[k] ? ` <small>(${fmt(st[k + "Total"])})</small>` : ""}</div></div>`;
   const stat = (k, label, extra = "") => `<div class="stat"><div class="k">${label}</div><div class="v">${fmt(st[k])}${extra}</div></div>`;
   const resv = st.Reservable || [], pob = c.source === "pob", claude = (S.features || {}).claude !== false;
   const name = x => S.setup ? esc(x.char) : `${esc(x.char)} (${esc(x.who)})`;
   return `<div class="charbar card"><select data-charsel>${all.map(x => `<option value="${esc(x.who)}" ${x === c ? "selected" : ""}>${name(x)}</option>`).join("")}</select>
-      <div class="meta">${c.error ? "" : `<span>L${esc(c.level)} ${esc(c.klass || "")}</span><span>${esc(c.league || "")}</span>${pob ? `<span title="${esc(c.path)}">saved in PoB ${ago(c.pulled)}</span>` : `<span>profile ${ago(c.pulled)}</span><span>PoB ${ago(c.stats_time)}</span>`}`}
+      <div class="meta">${c.error ? "" : `<span>L${esc(c.level)} ${esc(c.klass || "")}</span><span>${esc(c.league || "")}</span>${pob ? `<span title="${esc(c.path)}">${c.pasted ? "from a PoB code, " : "saved in PoB "}${ago(c.pulled)}</span>` : `<span>profile ${ago(c.pulled)}</span><span>PoB ${ago(c.stats_time)}</span>`}`}
         ${pob || c.wickerman ? "" : `<span class="warn" title="The public API doesn't include Wickerman parts">no Wickerman parts on file</span>`}</div>
       <span class="spacer"></span>${busy ? `<span class="busy">${esc(busy)}…</span>` : ""}
       ${S.setup ? `<button data-setupopen="pob">Add a character</button><button data-chardel="${esc(c.who)}">Remove</button>`
       : !S.pob_saves ? `<span class="warn">Press Restart app once to finish the update</span>` : `<button class="primary" data-refresh="${c.who}" title="Looks for a newer save in Path of Building (no network)">↻ Refresh</button>${pob ? "" : `<button data-recalc="${c.who}" ${busy ? "disabled" : ""} title="Recalculate PoB stats only (no network)">PoB recalc</button>`}`}</div>
     ${c.error ? `<div class="warn card" style="padding:10px 12px">${esc(c.char)}: ${esc(c.error)}<br><code>${esc(c.path)}</code></div>` : ""}
-    ${S.setup && !c.error ? `<div class="hint" style="margin:-4px 0 10px">To update: in Path of Building, open this build, import the character again (<b>Import/Export Build</b>) and press <b>Save</b>. This page follows within seconds.</div>` : ""}
+    ${c.pasted ? renderPasted(c) : S.setup && !c.error ? `<div class="hint" style="margin:-4px 0 10px">To update: in Path of Building, open this build, import the character again (<b>Import/Export Build</b>) and press <b>Save</b>. This page follows within seconds.</div>` : ""}
     ${c.stats ? `<div class="dpsbar card"><span class="k">${pob ? "Main skill chosen in PoB" : "Highest DPS skill (PoB)"}</span><span class="skill">${esc(st.MainSkill || "–")}</span><span class="dps">${fmt(st.DPS == null ? null : Math.round(st.DPS))} <small>DPS</small></span></div>` : ""}
     <div class="charcols"><div>
       ${sec("stats", "Stats", "", c.stats ? `<div class="stats">
@@ -459,7 +469,7 @@ function renderChars() {
           ${stat("EnergyShield", "Energy shield")}${stat("Armour", "Armour")}${stat("Life", "Life")}
           ${st.Evasion != null ? stat("Evasion", "Evasion") : ""}${st.EHP != null ? stat("EHP", "Effective HP") : ""}
           ${res("FireResist", "res-fire", "Fire")}${res("ColdResist", "res-cold", "Cold")}${res("LightningResist", "res-light", "Lightning")}
-          ${res("ChaosResist", "res-chaos", "Chaos")}${stat("BlockChance", "Block", "%")}${stat("SpellBlockChance", "Spell block", "%")}</div>` : `<div class="hint">${pob ? "This save has no calculated stats. Open it in PoB and save it again." : "No PoB stats yet."}</div>`)}
+          ${res("ChaosResist", "res-chaos", "Chaos")}${stat("BlockChance", "Block", "%")}${stat("SpellBlockChance", "Spell block", "%")}</div>` : `<div class="hint">${pob ? c.pasted ? "Not calculated yet." : "This save has no calculated stats. Open it in PoB and save it again." : "No PoB stats yet."}</div>`)}
       ${sec("gear", "Equipment", `${(c.gear || []).length} items`, `<div class="gear">${(c.gear || []).map(g => `<details class="f${g.frame}"><summary><span class="slot">${esc(g.slot)}</span><span class="name">${esc(g.name)}</span></summary>
           ${g.mods.map(m => `<div class="gm">${esc(m)}</div>`).join("")}${g.gems.length ? `<div class="gg">${g.gems.map(esc).join(" · ")}</div>` : ""}</details>`).join("")}</div>`)}
       ${pob ? "" : sec("resv", "Reservation skills", "click to match what's on in game", resv.length ? resv.map(r => `<button class="chip ${r.on ? "on" : "off"}" data-togglegem="${esc(r.name)}" data-who="${c.who}" data-on="${r.on ? 1 : 0}" ${busy ? "disabled" : ""}
@@ -473,7 +483,7 @@ function renderChars() {
 function renderLog() {
   const hk = S.hotkeys, ok = S.hotkeys_ok || {};
   return `${S.setup ? `<div class="secacts" style="margin:0 0 10px"><button data-setupopen="welcome">Run the setup again</button></div>` : ""}<div class="card"><div class="head"><div class="name" style="color:var(--gold2)">Hotkeys</div></div><div class="body">
-    ${Object.entries({ toggle: "Toggle capture", run: "New run (closes this map's group, shows its total)", shot: "Screenshot", ask: "Ask Claude about the last capture" }).filter(([k]) => hk[k]).map(([k, l]) =>
+    ${Object.entries({ toggle: "Toggle capture", run: "New run (closes this map's group, shows its total)", shot: "Screenshot", ask: "Ask Claude about the last capture", gem: "Price the gem under the mouse (reads the screen, for the Divine Font)" }).filter(([k]) => hk[k]).map(([k, l]) =>
       `<div>${ok[k] ? "✅" : "⚠️"} <kbd>${esc(key(hk[k]))}</kbd> ${l}${ok[k] ? "" : ' <span class="warn">(could not be grabbed; something else uses it)</span>'}</div>`).join("")}
   </div></div><br><div class="card"><div class="head"><div class="name" style="color:var(--gold2)">Activity</div></div><div class="body log">
     ${S.log.length ? S.log.map(l => `<div><span class="t">${new Date(l.t * 1000).toLocaleTimeString()}</span>${esc(l.msg)}</div>`).join("") : '<div class="hint">Nothing yet.</div>'}</div></div>`;
@@ -677,8 +687,12 @@ document.addEventListener("click", ev => {
   if (t.closest("[data-nsupdate]")) { const b = t.closest("[data-nsupdate]"); b.disabled = true; b.textContent = "Asking NeverSink's GitHub…";
     return fetch("/api/setup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ op: "neversink_update" }) }).then(r => r.json())
       .catch(() => ({ error: "The app didn't answer." })).then(r => { META = null; return poll(true).then(() => alert(r.msg || r.error)); }); }
+  if (t.closest("[data-calcget]")) return post("/api/setup", { op: "calc_get", part: t.closest("[data-calcget]").dataset.calcget });
+  if (t.closest("[data-recode]")) { const el = $('[data-keep="recode"]');
+    return fetch("/api/setup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ op: "code", code: el.value, who: t.closest("[data-recode]").dataset.recode }) }).then(r => r.json())
+      .then(r => { if (r.ok) { const e = $('[data-keep="recode"]'); if (e) e.value = ""; } poll(true).then(() => r.ok || alert(r.error)); }); }
   if (t.closest("[data-chardel]")) { const c = S.chars[t.closest("[data-chardel]").dataset.chardel];
-    if (confirm(`Take ${c.char} off this page? The Path of Building file isn't touched.`)) return post("/api/setup", { op: "character", path: c.path, on: false }); return; }
+    if (confirm(c.pasted ? `Remove ${c.char}? The app deletes its copy of the pasted build.` : `Take ${c.char} off this page? The Path of Building file isn't touched.`)) return post("/api/setup", { op: "character", path: c.path, on: false }); return; }
   if (t.closest("[data-fbuild]")) return post("/api/filter/build");
   if (t.closest("[data-ovtest]")) return post("/api/overlay", { test: true });
   if (t.closest("[data-ovreset]")) { ovTmp = {}; return post("/api/overlay/reset"); }
