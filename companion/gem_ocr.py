@@ -106,45 +106,68 @@ def find_gem(png, names, cursor=None):
 # ---- Windows: the OCR built into Windows 10/11 (Windows.Media.Ocr), through PowerShell, so nothing extra is installed
 WIN_OCR = r"""
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Runtime.WindowsRuntime
-$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
-$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
-$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics, ContentType = WindowsRuntime]
-$null = [Windows.Globalization.Language, Windows.Globalization, ContentType = WindowsRuntime]
-$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
-function Await($op, [Type]$t) { $task = $asTask.MakeGenericMethod($t).Invoke($null, @($op)); $null = $task.Wait(-1); $task.Result }
-$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($env:GEM_OCR_PNG)) ([Windows.Storage.StorageFile])
-$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
-$dec = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-$tf = New-Object Windows.Graphics.Imaging.BitmapTransform
-# twice the size reads small text better, but the OCR refuses pictures over OcrEngine.MaxImageDimension
-$f = [Math]::Min(2.0, ([Windows.Media.Ocr.OcrEngine]::MaxImageDimension - 10) / [Math]::Max($dec.PixelWidth, $dec.PixelHeight))
-$tf.ScaledWidth = [uint32]($dec.PixelWidth * $f); $tf.ScaledHeight = [uint32]($dec.PixelHeight * $f)
-$tf.InterpolationMode = [Windows.Graphics.Imaging.BitmapInterpolationMode]::Fant
-$bmp = Await ($dec.GetSoftwareBitmapAsync([Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8, [Windows.Graphics.Imaging.BitmapAlphaMode]::Premultiplied, $tf, [Windows.Graphics.Imaging.ExifOrientationMode]::IgnoreExifOrientation, [Windows.Graphics.Imaging.ColorManagementMode]::DoNotColorManage)) ([Windows.Graphics.Imaging.SoftwareBitmap])
-$eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage((New-Object Windows.Globalization.Language 'en-US'))
-if (-not $eng) { $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() }
-if (-not $eng) { throw 'no OCR language installed' }
-$res = Await ($eng.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
-$out = @(foreach ($l in $res.Lines) {
-  $r = $l.Words | ForEach-Object { $_.BoundingRect }
-  $x0 = ($r | Measure-Object X -Minimum).Minimum; $y0 = ($r | Measure-Object Y -Minimum).Minimum
-  $x1 = ($r | ForEach-Object { $_.X + $_.Width } | Measure-Object -Maximum).Maximum
-  $y1 = ($r | ForEach-Object { $_.Y + $_.Height } | Measure-Object -Maximum).Maximum
-  @{ t = $l.Text; x = ($x0 + $x1) / 2 / $f; y = ($y0 + $y1) / 2 / $f }
-})
-ConvertTo-Json -Compress -InputObject $out
+try {
+  Add-Type -AssemblyName System.Runtime.WindowsRuntime
+  $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
+  $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+  $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics, ContentType = WindowsRuntime]
+  $null = [Windows.Globalization.Language, Windows.Globalization, ContentType = WindowsRuntime]
+  $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+  function Await($op, [Type]$t) { $task = $asTask.MakeGenericMethod($t).Invoke($null, @($op)); $null = $task.Wait(-1); $task.Result }
+  $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($env:GEM_OCR_PNG)) ([Windows.Storage.StorageFile])
+  $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+  $dec = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+  # twice the size reads small text better, but the OCR refuses pictures over OcrEngine.MaxImageDimension
+  $f = [Math]::Min(2.0, ([Windows.Media.Ocr.OcrEngine]::MaxImageDimension - 10) / [Math]::Max($dec.PixelWidth, $dec.PixelHeight))
+  $tf = New-Object Windows.Graphics.Imaging.BitmapTransform
+  $tf.ScaledWidth = [uint32]($dec.PixelWidth * $f)
+  $tf.ScaledHeight = [uint32]($dec.PixelHeight * $f)
+  $tf.InterpolationMode = [Windows.Graphics.Imaging.BitmapInterpolationMode]::Fant
+  $bmp = Await ($dec.GetSoftwareBitmapAsync([Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8, [Windows.Graphics.Imaging.BitmapAlphaMode]::Premultiplied, $tf, [Windows.Graphics.Imaging.ExifOrientationMode]::IgnoreExifOrientation, [Windows.Graphics.Imaging.ColorManagementMode]::DoNotColorManage)) ([Windows.Graphics.Imaging.SoftwareBitmap])
+  $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage((New-Object Windows.Globalization.Language 'en-US'))
+  if (-not $eng) { $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() }
+  if (-not $eng) { throw 'Windows has no OCR language installed' }
+  $res = Await ($eng.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
+  $stream.Dispose()
+  $out = New-Object System.Collections.ArrayList
+  foreach ($l in $res.Lines) {
+    $x0 = 1e9; $y0 = 1e9; $x1 = 0; $y1 = 0
+    foreach ($w in $l.Words) {
+      $r = $w.BoundingRect
+      $x0 = [Math]::Min($x0, $r.X); $y0 = [Math]::Min($y0, $r.Y)
+      $x1 = [Math]::Max($x1, $r.X + $r.Width); $y1 = [Math]::Max($y1, $r.Y + $r.Height)
+    }
+    $null = $out.Add(@{ t = $l.Text; x = ($x0 + $x1) / 2 / $f; y = ($y0 + $y1) / 2 / $f })
+  }
+  ConvertTo-Json -Compress -Depth 4 -InputObject @{ lines = @($out) }
+} catch {
+  $e = $_.Exception
+  while ($e.InnerException) { $e = $e.InnerException }   # Wait() wraps the real error in "One or more errors occurred"
+  ConvertTo-Json -Compress -InputObject @{ error = ('' + $e.Message + ' (line ' + $_.InvocationInfo.ScriptLineNumber + ')') }
+}
 """
 
 
 def windows_lines(png):
-    r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "-"],
-                       input=WIN_OCR, capture_output=True, text=True, timeout=30, env={**os.environ, "GEM_OCR_PNG": os.path.abspath(png)},
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    if r.returncode != 0 or not r.stdout.strip():
-        raise RuntimeError("Windows OCR: " + (r.stderr.strip().splitlines() or ["failed"])[-1][:120])
-    out = json.loads(r.stdout or "[]")
-    return [(l["t"], l["x"], l["y"]) for l in (out if isinstance(out, list) else [out])]
+    """[(text, x, y)] from Windows' own OCR. The script runs from a file: through stdin PowerShell mangles multi-line statements."""
+    with tempfile.TemporaryDirectory() as d:
+        ps1 = os.path.join(d, "gem_ocr.ps1")
+        with open(ps1, "w", encoding="utf-8-sig") as fh:
+            fh.write(WIN_OCR)
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ps1],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+                           env={**os.environ, "GEM_OCR_PNG": os.path.abspath(png)}, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    out = r.stdout.strip()
+    try:
+        data = json.loads(out[out.index("{"):]) if "{" in out else {}
+    except ValueError:
+        data = {}
+    if data.get("error") or "lines" not in data:
+        why = data.get("error") or (r.stderr.strip() or out or f"PowerShell exit code {r.returncode}, no output")
+        raise RuntimeError("Windows OCR: " + " ".join(why.split())[:200])
+    lines = data["lines"] or []
+    lines = lines if isinstance(lines, list) else [lines]
+    return [(l["t"], l["x"], l["y"]) for l in lines]
 
 
 def find_gem_windows(png, names, cursor=None):
