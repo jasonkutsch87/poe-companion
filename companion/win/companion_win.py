@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """PoE Companion for Windows: item capture + poe.ninja price popup + loot filter.
 
-Characters are read from builds saved in Path of Building. No Claude terminal, no location labels (yet). The dashboard is the same web page as the
-Linux app (companion/web), shown in an Edge app window; features it doesn't have are hidden by S.features.
+Characters and the AI chat live in the website (companion/site), not here. No location labels (yet). The dashboard is the same web page as
+the Linux app (companion/web), shown in an Edge app window; features it doesn't have are hidden by S.features.
 
 Built into one .exe with build_exe.sh (PyInstaller under Wine). Data lives in %LOCALAPPDATA%\\PoE Companion.
 
@@ -81,12 +81,8 @@ def load_module(name, path):
 
 poe_price = load_module("poe_price", os.path.join(TOOLS, "poe_price.py"))
 filter_build = load_module("filter_build", os.path.join(TOOLS, "filter_build.py"))
-ai_chat = load_module("ai_chat", os.path.join(RES, "ai_chat.py"))
 setup_scan = load_module("setup_scan", os.path.join(RES, "setup_scan.py"))
-calc_mod = load_module("calc", os.path.join(RES, "calc.py"))
-SHARED = RES if os.path.exists(os.path.join(RES, "pob_save.py")) else os.path.join(HERE, "..")   # next to us in the zip, one up in the repo
-char_tree = load_module("char_tree", os.path.join(SHARED, "char_tree.py"))
-pob_save = load_module("pob_save", os.path.join(SHARED, "pob_save.py"))
+SHARED = RES if os.path.exists(os.path.join(RES, "gem_ocr.py")) else os.path.join(HERE, "..")   # next to us in the zip, one up in the repo
 gem_ocr = load_module("gem_ocr", os.path.join(SHARED, "gem_ocr.py"))
 
 
@@ -124,17 +120,6 @@ def can_self_update():
     return WIN and os.path.isfile(LAUNCHER) and not os.environ.get("COMPANION_NO_UPDATE")
 
 
-# What the AI may look up (all local: this app's captures + the cached poe.ninja lists; nothing touches GGG)
-AI_TOOLS = [
-    {"name": "get_loot", "description": "The player's captured items (Ctrl+C in game) grouped by map run, with poe.ninja prices, quantities and KEEP/MID/JUNK. Use for 'what's this worth', 'what should I sell', 'how did my maps go'.",
-     "parameters": {"type": "object", "properties": {"scope": {"type": "string", "enum": ["current_run", "session"], "description": "current_run = only the run in progress; session = all runs this loot session"}}}},
-    {"name": "get_item_text", "description": "Full in-game text (mods, sockets, item level) of one captured item, for judging rares or crafting bases.",
-     "parameters": {"type": "object", "properties": {"name": {"type": "string", "description": "Item name as shown in get_loot"}}, "required": ["name"]}},
-    {"name": "price_check", "description": "poe.ninja price of any item by exact name (currency, uniques, gems, cards, fragments...) in the player's league. Not for rare items.",
-     "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}},
-    {"name": "get_filter_info", "description": "The player's loot filter setup in this app: base filter, strictness, custom rules.",
-     "parameters": {"type": "object", "properties": {}}},
-]
 poe_price.CACHE = os.path.join(DATA, "cache")
 filter_build.ROOT = DATA
 filter_build.CONF = os.path.join(DATA, "filter", "config.json")
@@ -163,23 +148,6 @@ SETTINGS = dict(SETTINGS_DEFAULT, setup="new" if FIRST_RUN else "done", look_fil
 if SETTINGS.get("poe_dir") and not os.environ.get("COMPANION_POE_DIR"):
     POE_DIR = filter_build.POE_DIR = SETTINGS["poe_dir"]
 save_json(SETTINGS_FILE, SETTINGS)   # so the league can be changed by hand: %LOCALAPPDATA%\PoE Companion\settings.json
-
-
-def char_id(path):
-    return hashlib.md5(path.encode("utf-8", "replace")).hexdigest()[:10]
-
-
-def icon_dirs():
-    """Passive tree icons come from the player's own Path of Building folder, or from the calculator download."""
-    inst = (SETTINGS.get("pob") or {}).get("install")
-    own = APP.calc.dir if APP and APP.calc.has("core") else None
-    return [os.path.join(d, "TreeData") for d in (inst, own) if d]
-
-
-PASTED = os.path.join(DATA, "builds")   # builds added by pasting a PoB code
-SETTINGS.setdefault("characters", [])   # paths of the PoB builds shown on the Characters tab
-TREE = char_tree.CharTree(DATA, icon_dirs)
-SAVES = pob_save.Builds(TREE)
 
 
 def init_filter_config():
@@ -658,12 +626,6 @@ class Companion:
         save_json(SESSION_FILE, self.session)
         self.toast = Toast(root)
         self.toast.on_shown = self.bump
-        self.chat = ai_chat.Chat(DATA, app_version(), AI_TOOLS, self.ai_tool, self.league)
-        self.chat.bump = self.bump
-        self.calc = calc_mod.Calc(DATA, load_json(os.path.join(RES, "calc.json"), {}), os.path.join(SHARED, "pob_host.py"),
-                                  f"PoE-Companion/{app_version()} (+https://github.com/jasonkutsch87/poe-companion; calculator)",
-                                  lambda: (SETTINGS.get("pob") or {}).get("install"), self.bump, self.add_log)
-        self.calc_notes = {}   # pasted build -> {"error", "missing"} of its last calculation
         self.monitors = monitors()
         if WIN:
             try:
@@ -700,8 +662,6 @@ class Companion:
         if not text or (text == self.last_clip and now - getattr(self, "_clip_t", 0) < 0.8):
             return
         self.last_clip, self._clip_t = text, now
-        if self.chat.on_clip(text):   # an AI key copied during the guided setup (never treated or logged as an item)
-            return
         t = text.replace("\r", "")
         if not self.capture or not (t.startswith("Item Class:") or t.startswith("Rarity:")):
             return
@@ -1051,8 +1011,7 @@ class Companion:
     # ---- first-run setup (page: web/setup.js; looking for things: setup_scan.py)
     def setup_state(self):
         conf = filter_build.load()
-        return {"needed": SETTINGS["setup"] == "new", "pob": SETTINGS.get("pob"), "characters": [b or {"path": p, "name": os.path.basename(p), "level": "?", "klass": "", "league": ""}
-                               for p, b in ((p, setup_scan.read_build(p)) for p in SETTINGS["characters"])] if SETTINGS["characters"] else [],
+        return {"needed": SETTINGS["setup"] == "new",
                 "data_dir": DATA, "poe_dir": POE_DIR, "output": conf["output"], "filter": os.path.basename(conf["base"]) if conf["base"] else "",
                 "levels": setup_scan.LEVELS, "neversink_url": setup_scan.NEVERSINK, "neversink_page": setup_scan.NEVERSINK_PAGE}
 
@@ -1099,34 +1058,6 @@ class Companion:
         op, path = body.get("op"), str(body.get("path") or "").strip().strip('"')
         if op == "browse":
             return {"ok": True, "path": self.ask_path(body.get("kind"))}
-        if op in ("scan_pob", "check_pob"):
-            if op == "check_pob" and not path:
-                return {"ok": False, "error": "Type or choose a path first."}
-            r = setup_scan.scan_pob(documents_dir()) if op == "scan_pob" else setup_scan.check_pob(path, documents_dir())
-            if r["install"] or r["builds_dir"]:
-                SETTINGS["pob"] = {"install": r["install"], "builds_dir": r["builds_dir"]}
-                save_json(SETTINGS_FILE, SETTINGS)
-            return dict(r, ok=True)
-        if op == "character":
-            chars = [p for p in SETTINGS["characters"] if p != path]
-            if not body.get("on") and path in SETTINGS["characters"] and self.is_pasted(path) and os.path.exists(path):
-                os.remove(path)   # our own copy
-            if body.get("on"):
-                if not setup_scan.read_build(path):
-                    return {"ok": False, "error": "That file isn't a Path of Building build for PoE 1."}
-                chars.append(path)
-            SETTINGS["characters"] = chars
-            save_json(SETTINGS_FILE, SETTINGS)
-            return {"ok": True, "who": char_id(path)}
-        if op == "code":
-            return self.add_code(body.get("code"), body.get("name"), body.get("who"))
-        if op == "calc_get":
-            return {"ok": self.calc.download(body.get("part"), self.recalc)}
-        if op == "calc_remove":
-            return {"ok": self.calc.remove()}
-        if op == "open_pob_page":
-            open_url("https://pathofbuilding.community")
-            return {"ok": True}
         if op == "league":
             league = str(body.get("league") or "").strip()[:60]
             if not league:
@@ -1205,77 +1136,6 @@ class Companion:
             return {"ok": True}
         return {"ok": False, "error": "unknown op"}
 
-    # ---- builds added by pasting a PoB code, and the calculator (calc.py)
-    def is_pasted(self, path):
-        return os.path.dirname(os.path.abspath(path)) == os.path.abspath(PASTED)
-
-    def add_code(self, code, name, who):
-        """who: an already added pasted build to replace."""
-        old = next((p for p in SETTINGS["characters"] if char_id(p) == who and self.is_pasted(p)), None)
-        os.makedirs(PASTED, exist_ok=True)
-        tmp = os.path.join(PASTED, "new.tmp")
-        try:
-            xml = calc_mod.decode(code)
-            with open(tmp, "w", encoding="utf-8", newline="") as fh:
-                fh.write(xml)
-            b = pob_save.load(tmp)
-            name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", name or "").strip(" .")[:60] or f"{b['klass']} level {b['level']}"
-            path, n = old or os.path.join(PASTED, name + ".xml"), 2
-            while not old and os.path.exists(path):
-                path, n = os.path.join(PASTED, f"{name} ({n}).xml"), n + 1
-            os.replace(tmp, path)
-        except (ValueError, OSError) as ex:
-            return {"ok": False, "error": str(ex)}
-        finally:
-            if os.path.exists(tmp):
-                os.remove(tmp)
-        if path not in SETTINGS["characters"]:
-            SETTINGS["characters"].append(path)
-            save_json(SETTINGS_FILE, SETTINGS)
-        self.add_log(f"{'Updated' if old else 'Added'} {os.path.basename(path)[:-4]} from a pasted PoB code")
-        self.calc_notes.pop(path, None)
-        self.recalc([path])
-        return {"ok": True, "who": char_id(path)}
-
-    def recalc(self, paths=None):
-        """Calculate the stats of pasted builds (builds saved in PoB already have PoB's own numbers)."""
-        paths = [p for p in (paths or SETTINGS["characters"]) if self.is_pasted(p)]
-        if not paths or not self.calc.folder():
-            return
-
-        def run():
-            for p in paths:
-                self.busy["calc"] = f"Calculating {os.path.basename(p)[:-4]}"
-                self.bump()
-                try:
-                    with open(p, encoding="utf-8") as fh:
-                        xml = fh.read()
-                    r = self.calc.run({"op": "recalc", "xml": xml})
-                    if r.get("xml") and not r["missing"]:
-                        with open(p, encoding="utf-8") as fh:
-                            same = fh.read() == xml
-                        if same:   # not replaced or removed meanwhile
-                            with open(p + ".tmp", "w", encoding="utf-8", newline="") as fh:
-                                fh.write(r["xml"])
-                            os.replace(p + ".tmp", p)
-                    self.calc_notes[p] = {"error": r.get("error") or "", "missing": r["missing"]}
-                    if r.get("error") and not r["missing"]:
-                        self.add_log(f"Couldn't calculate {os.path.basename(p)[:-4]}: {r['error'].strip()}")
-                except Exception as ex:
-                    self.calc_notes[p] = {"error": str(ex), "missing": []}
-            self.busy.pop("calc", None)
-            self.bump()
-        threading.Thread(target=run, daemon=True).start()
-
-    def chars_state(self):
-        out = {}
-        for p in SETTINGS["characters"]:
-            d = out[char_id(p)] = SAVES.char(p, char_id(p))
-            if self.is_pasted(p):
-                note = self.calc_notes.get(p) or {}
-                d.update(pasted=True, calc_error=note.get("error") or "", calc_missing=note.get("missing") or [])
-        return out
-
     # ---- misc
     def add_log(self, msg):
         print(time.strftime("%H:%M:%S"), msg)
@@ -1285,51 +1145,6 @@ class Companion:
 
     def bump(self):
         self.version += 1
-
-    # ---- tools the AI can call (see AI_TOOLS)
-    def ai_tool(self, name, args):
-        with self.store.lock:
-            items = [e for e in self.store.entries if e.get("kind") == "item"]
-        if name == "get_loot":
-            runs = self.session.get("runs") or []
-            cur = runs[-1]["id"] if runs else None
-            if args.get("scope") == "current_run":
-                items = [e for e in items if e.get("run") == cur]
-            else:
-                items = [e for e in items if e.get("session") == self.session["id"]]
-            out = {"league": self.league(), "runs": []}
-            known = {r["id"] for r in runs}
-            groups = [(r["n"], r["id"], [e for e in items if e.get("run") == r["id"]]) for r in runs]
-            groups.insert(0, ("earlier", None, [e for e in items if e.get("run") not in known]))
-            for rn, rid, its in groups:
-                its = sorted(its, key=lambda e: -(e.get("price_c") or 0) * (e.get("qty") or 1))
-                if not its:
-                    continue
-                tot = sum((e.get("price_c") or 0) * (e.get("qty") or 1) for e in its)
-                out["runs"].append({"run": rn, "current": rid == cur and rid is not None, "total_chaos": round(tot, 1), "items": [
-                    {"name": e.get("name"), "base": e.get("base") if e.get("base") != e.get("name") else None, "rarity": e.get("rarity"),
-                     "class": e.get("klass"), "qty": e.get("qty") or 1, "price": e.get("price"),
-                     "value_chaos": round((e.get("price_c") or 0) * (e.get("qty") or 1), 1) if e.get("price_c") is not None else None}
-                    for e in its[:25]]})
-            return out
-        if name == "get_item_text":
-            n = (args.get("name") or "").lower()
-            e = next((e for e in items if (e.get("name") or "").lower() == n), None) or next((e for e in items if n and n in (e.get("name") or "").lower()), None)
-            return {"text": e["text"][:2500]} if e else {"error": "no captured item with that name"}
-        if name == "price_check":
-            nm = (args.get("name") or "").strip()
-            with self.price_lock:
-                rows = self._all_rows(self.league(), "")
-            m = poe_price.match(rows, nm, nm, "")
-            if not m:
-                return {"name": nm, "price": None, "note": f"not on poe.ninja ({self.league()})"}
-            r = m["row"]
-            return {"name": r[1], "variant": r[2] or None, "chaos": r[3], "divine": r[4], "how": m["how"], "note": m["note"] or None}
-        if name == "get_filter_info":
-            f = self.filter_state()
-            return {"base": os.path.basename(f.get("base") or ""), "strictness": f.get("strictness"),
-                    "rules": [{"kind": r["kind"], "state": r.get("state"), "conds": r.get("conds"), "note": r.get("note")} for r in (f.get("rules") or [])][:30]}
-        return {"error": f"unknown tool {name}"}
 
     def update_log_tail(self, n=4):
         try:
@@ -1396,9 +1211,9 @@ class Companion:
     def state(self):
         with self.store.lock:
             items = list(self.store.entries[:200])
-        return {"capture": self.capture, "items": items, "board": [], "chars": self.chars_state(), "calc": self.calc.state(), "busy": self.busy, "log": self.log,
+        return {"capture": self.capture, "items": items, "busy": self.busy, "log": self.log,
                 "hotkeys": HOTKEYS, "hotkeys_ok": self.hotkeys_ok, "loc": {"calibrating": None, "done": []},
-                "session": self.session, "league": self.league(), "leagues": self.LEAGUES, "filter": self.filter_state(), "update": getattr(self, "update", None), "features": {"update": can_self_update(), "claude": False, "chars": True, "location": False, "ai": True}, "ai": self.chat.state(), "setup": self.setup_state(),
+                "session": self.session, "league": self.league(), "leagues": self.LEAGUES, "filter": self.filter_state(), "update": getattr(self, "update", None), "features": {"update": can_self_update(), "location": False}, "setup": self.setup_state(),
                 "overlay": {"conf": self.toast.conf, "size": self.toast.last_size, "margin": TOAST_MARGIN, "monitors": self.monitors}}
 
 
@@ -1433,27 +1248,11 @@ class Handler(BaseHTTPRequestHandler):
                 fm = os.path.getmtime(filter_build.CONF)
             except OSError:
                 fm = 0
-            return self._send(200, {"v": APP.version + APP.store.version, "b": f"{SAVES.stamp(SETTINGS['characters'])}:{fm}", "w": w})
+            return self._send(200, {"v": APP.version + APP.store.version, "b": f"{fm}", "w": w})
         if u.path == "/api/filter/meta":
             return self._send(200, APP.filter_meta())
         if u.path == "/api/state":
             return self._send(200, APP.state())
-        if u.path == "/api/tree":
-            return self._send(200, TREE.static())
-        if u.path == "/api/tree/char":
-            who = urllib.parse.parse_qs(u.query).get("who", [""])[0]
-            path = next((p for p in SETTINGS["characters"] if char_id(p) == who), None)
-            try:
-                t = SAVES.get(path)[2] if path else None
-            except ValueError:
-                t = None
-            return self._send(200, t) if t else self._send(404, {"error": "no passive tree"})
-        if u.path.startswith("/tree-img/"):
-            p = TREE.sprite(os.path.basename(u.path))
-            if p:
-                with open(p, "rb") as fh:
-                    return self._send(200, fh.read(), "image/jpeg" if p.endswith(".jpg") else "image/png")
-            return self._send(404, "nope", "text/plain")
         if u.path.startswith("/shots/"):
             p = os.path.join(SHOTS, os.path.basename(u.path))
             if os.path.exists(p):
@@ -1518,15 +1317,6 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/overlay/reset":
             APP.toast.set_conf(**OVERLAY_DEFAULT)
             APP.toast.show("KEEP", "Headhunter", "312.0c (2.10 div)  ·  poe.ninja")
-        elif path == "/api/ai/ask":
-            ok, err = APP.chat.ask(body.get("text", ""), APP.bump)
-            r = {"ok": ok, "error": err}
-        elif path == "/api/ai/settings":
-            r = APP.chat.set_conf(body)
-        elif path == "/api/ai/setup":
-            r = APP.chat.start_setup(body.get("provider", "gemini"), open_url) if not body.get("cancel") else (APP.chat.cancel_setup() or {"ok": True})
-        elif path == "/api/ai/clear":
-            APP.chat.clear()
         elif path == "/api/price":
             threading.Thread(target=APP.price_ninja, args=(body.get("id", ""),), daemon=True).start()
         elif path == "/api/debug/clip" and DEBUG:

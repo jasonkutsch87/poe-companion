@@ -1,17 +1,13 @@
 #!/usr/bin/env python3
-"""PoE Companion: dashboard (left) + Claude terminal (right) in one window.
+"""PoE Companion (Linux): loot capture, poe.ninja price popup, loot filter. The same small app as the Windows one.
 
-- Item capture: while Capture is ON, every PoE item you Ctrl+C (or Ctrl+Alt+C) in game is saved and shown.
+- Item capture: while Capture is ON, every PoE item you Ctrl+C in game is saved, priced and shown in a popup.
+- Runs and loot sessions group the captures; the Loot filter tab tunes a base filter (tools/filter_build.py).
 - Screenshot: grabs the monitor under your mouse (for things that can't be copied).
-- Board: Claude posts cards (tools/board.py) that appear on the dashboard.
-- Buttons on the dashboard type prompts straight into the Claude terminal.
-- Global hotkeys (work while the game has focus):
-    Super+Shift+C  toggle capture
-    Super+Shift+S  screenshot of the monitor under the mouse
-    Super+Shift+A  ask Claude about the last captured item / screenshot
+- Global hotkeys (work while the game has focus): see HOTKEYS.
 
-Nothing here talks to GGG on its own. Character refresh (one honest request per character) and trade
-searches only run when you press their buttons. Everything listens on 127.0.0.1 only.
+Characters and the AI chat live in the website (companion/site), not here.
+Nothing here talks to GGG. Prices come from poe.ninja. Everything listens on 127.0.0.1 only.
 """
 import datetime, importlib.util, json, os, re, subprocess, sys, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,17 +16,15 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("GdkPixbuf", "2.0")
-gi.require_version("Vte", "2.91")
 gi.require_version("WebKit2", "4.1")
 gi.require_version("Keybinder", "3.0")
-from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Keybinder, Pango, Vte, WebKit2  # noqa: E402
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Keybinder, Pango, WebKit2  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 WEB = os.path.join(ROOT, "companion", "web")
 DATA = os.path.join(ROOT, "data", "companion")
 ITEMS = os.path.join(DATA, "items")
 SHOTS = os.path.join(DATA, "shots")
-BOARD = os.path.join(DATA, "board")
 # ---- where a Ctrl+C came from (mouse side + panel-header match). Fractions of the monitor, measured at 1920x1200.
 # PoE always opens the stash on the left and the inventory on the right, so the side of the mouse picks the panel.
 LOC_FILE = os.path.join(DATA, "loc_calib.json")
@@ -41,16 +35,10 @@ LOC_OCC = 25               # a header strip differing more than this from every 
 LOC_STICKY = 900           # seconds a clean header reading stays valid when the tooltip hides the header
 CALIB = {"inventory": ("R", "inventory"), "stash": ("L", "stash"), "guild": ("L", "guild stash")}
 STATE_F = os.path.join(DATA, "state.json")
-PORT = 8787
-HOTKEYS = {"toggle": "<Ctrl><Shift>F9", "shot": "<Ctrl><Shift>F10", "ask": "<Ctrl><Shift>F11", "run": "<Ctrl><Shift>F8", "gem": "<Ctrl>d"}  # not <Super>: Cinnamon grabs the keyboard while Super is held
-CHARS_FILE = os.path.join(DATA, "chars.json")   # {"who": "CharacterName"}: kept out of the repo
-try:
-    with open(CHARS_FILE) as _fh:
-        CHARS = json.load(_fh)
-except (OSError, ValueError):
-    CHARS = {}
+PORT = int(os.environ.get("COMPANION_PORT") or 8787)   # another port for a test copy
+HOTKEYS = {"toggle": "<Ctrl><Shift>F9", "shot": "<Ctrl><Shift>F10", "run": "<Ctrl><Shift>F8", "gem": "<Ctrl>d"}  # not <Super>: Cinnamon grabs the keyboard while Super is held
 
-for d in (ITEMS, SHOTS, BOARD):
+for d in (ITEMS, SHOTS):
     os.makedirs(d, exist_ok=True)
 
 
@@ -63,34 +51,18 @@ def load_module(name, path):
 
 poe_price = load_module("poe_price", os.path.join(ROOT, "tools", "poe_price.py"))
 filter_build = load_module("filter_build", os.path.join(ROOT, "tools", "filter_build.py"))
-char_tree = load_module("char_tree", os.path.join(ROOT, "companion", "char_tree.py"))
-TREE = char_tree.CharTree(ROOT)
 gem_ocr = load_module("gem_ocr", os.path.join(ROOT, "companion", "gem_ocr.py"))
-pob_save = load_module("pob_save", os.path.join(ROOT, "companion", "pob_save.py"))
-SAVES = pob_save.Builds(TREE)
-POB_BUILDS = os.environ.get("COMPANION_POB_BUILDS") or os.path.expanduser(
-    "~/.var/app/community.pathofbuilding.PathOfBuilding/data/RustyPathOfBuilding1/userdata/Path of Building/Builds")
-
-
-def pob_file(char):
-    """The character's newest PoB save, if it's newer than the profile data on file. Else None."""
-    p, old = pob_save.find_build(POB_BUILDS, char), os.path.join(ROOT, "data", f"{char}_items.json")
-    return p if p and (not os.path.exists(old) or os.path.getmtime(p) > os.path.getmtime(old)) else None
 SESSION_FILE = os.path.join(ROOT, "data", "companion", "session.json")
 SETTINGS_FILE = os.path.join(DATA, "settings.json")   # {"league": ...}, picked on the Items tab
 _BASES = None
 
 
 def base_names():
-    """All item base names from PoB data (to find the base inside a magic item's name)."""
+    """All item base names (to find the base inside a magic item's name). Same list as the Windows app."""
     global _BASES
     if _BASES is None:
-        _BASES = set()
-        d = os.path.join(ROOT, "tools", "pob-headless", "pob", "src", "Data", "Bases")
-        for f in os.listdir(d):
-            if f.endswith(".lua"):
-                with open(os.path.join(d, f), encoding="utf-8", errors="replace") as fh:
-                    _BASES.update(re.findall(r'itemBases\["([^"]+)"\]', fh.read()))
+        with open(os.path.join(ROOT, "companion", "win", "bases.json"), encoding="utf-8") as fh:
+            _BASES = set(json.load(fh))
     return _BASES
 
 
@@ -408,7 +380,6 @@ class Companion:
         except Exception:
             self.loc_calib = {"templates": []}
         self.version = 0
-        self.board_mtime = 0
         self._build_window()
         self.toast = Toast()
         self.toast.on_shown = self.bump
@@ -426,82 +397,17 @@ class Companion:
     # ---- window
     def _build_window(self):
         self.win = Gtk.Window(title="PoE Companion")
-        self.win.set_default_size(1800, 1000)
-        self.win.maximize()
+        self.win.set_default_size(1500, 950)
         self.win.connect("destroy", Gtk.main_quit)
-        paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
-        self.win.add(paned)
-
         self.web = WebKit2.WebView()
-        s = self.web.get_settings()
-        s.set_enable_developer_extras(True)
+        self.web.get_settings().set_enable_developer_extras(True)
         self.web.load_uri(f"http://127.0.0.1:{PORT}/")
-        paned.pack1(self.web, resize=True, shrink=False)
-
-        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        bar = Gtk.Box(spacing=6)
-        bar.set_margin_start(6); bar.set_margin_end(6); bar.set_margin_top(4); bar.set_margin_bottom(4)
-        lbl = Gtk.Label(label="Claude")
-        lbl.set_xalign(0)
-        bar.pack_start(lbl, True, True, 0)
-        for text, cb in (("A−", lambda *_: self._zoom(-0.1)), ("A+", lambda *_: self._zoom(0.1)),
-                         ("Restart Claude", lambda *_: self._spawn_claude(restart=True)),
-                         ("Restart app", lambda *_: self.restart_app())):
-            b = Gtk.Button(label=text)
-            b.connect("clicked", cb)
-            bar.pack_end(b, False, False, 0)
-        right.pack_start(bar, False, False, 0)
-
-        self.term = Vte.Terminal()
-        self.term.set_scrollback_lines(20000)
-        self.term.set_font(Pango.FontDescription("Monospace 11"))
-        self.term.connect("child-exited", lambda *_: None)
-        self.term.connect("key-press-event", self._term_key)
-        sw = Gtk.ScrolledWindow()
-        sw.add(self.term)
-        right.pack_start(sw, True, True, 0)
-        paned.pack2(right, resize=True, shrink=False)
-        paned.set_position(1050)
-        self._spawn_claude()
+        self.win.add(self.web)
         self.win.show_all()
 
-    def _term_key(self, _w, ev):
-        """Shift+Enter → newline in Claude's prompt (sent as ESC+CR, i.e. Meta+Enter)."""
-        if ev.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and ev.state & Gdk.ModifierType.SHIFT_MASK:
-            try:
-                self.term.feed_child(b"\x1b\r")
-            except TypeError:
-                self.term.feed_child("\x1b\r", 2)
-            return True
-        return False
-
-    def _zoom(self, d):
-        self.term.set_font_scale(max(0.6, min(2.0, self.term.get_font_scale() + d)))
-
-    def _spawn_claude(self, restart=False):
-        if restart:
-            self.term.reset(True, True)
-        shell = os.environ.get("SHELL", "/bin/bash")
-        claude = "claude --continue" if (os.environ.get("COMPANION_RESUME") and not restart) else "claude"
-        cmd = "exec " + shell if os.environ.get("COMPANION_NO_CLAUDE") else claude + "; exec " + shell
-        self.term.spawn_async(Vte.PtyFlags.DEFAULT, ROOT, [shell, "-lc", cmd], None,
-                              GLib.SpawnFlags.DEFAULT, None, None, -1, None, None, None)
-
     def restart_app(self):
-        """Re-exec the whole program (picks up code changes) and resume the same Claude conversation."""
-        def do():
-            env = dict(os.environ, COMPANION_RESUME="1")
-            os.execve(sys.executable, [sys.executable, "-I", os.path.abspath(__file__)], env)
-        GLib.timeout_add(300, do)
-
-    def send_to_claude(self, text, submit=True):
-        def do():
-            self.term.paste_text(text)
-            if submit:
-                GLib.timeout_add(150, lambda: (self.term.feed_child(b"\r"), False)[1])
-            self.term.grab_focus()
-            return False
-        GLib.idle_add(do)
+        """Re-exec the whole program (picks up code changes)."""
+        GLib.timeout_add(300, lambda: os.execv(sys.executable, [sys.executable, "-I", os.path.abspath(__file__)]))
 
     # ---- hotkeys
     def _bind_hotkeys(self):
@@ -509,7 +415,6 @@ class Companion:
         ok = {}
         ok["toggle"] = Keybinder.bind(HOTKEYS["toggle"], lambda *_: self.set_capture(not self.capture, toast=True))
         ok["shot"] = Keybinder.bind(HOTKEYS["shot"], lambda *_: self.screenshot(toast=True))
-        ok["ask"] = Keybinder.bind(HOTKEYS["ask"], lambda *_: self.ask_latest(toast=True))
         ok["run"] = Keybinder.bind(HOTKEYS["run"], lambda *_: self.new_run(toast=True))
         ok["gem"] = Keybinder.bind(HOTKEYS["gem"], lambda *_: self.read_gem())
         self.hotkeys_ok = ok
@@ -608,8 +513,6 @@ class Companion:
         return True
 
     def _classify(self, snap, klass):
-        if klass == "Viscera":
-            return "wickerman", None
         if not snap or snap["side"] == "M":
             return "other", None
         side = snap["side"]
@@ -828,26 +731,6 @@ class Companion:
         threading.Thread(target=run, daemon=True).start()
         return True
 
-    def save_wickerman(self, eid, who):
-        """Put a captured Wickerman part into data/<char>_wickerman.txt (replacing the same slot), then recalc."""
-        e, char = self.store.get(eid), CHARS.get(who)
-        if not e or not char or e.get("klass") != "Viscera":
-            return False
-        def slot(t):
-            parts = t.replace("\r", "").split("--------")
-            return parts[1].strip().splitlines()[0].strip() if len(parts) > 1 and parts[1].strip() else "?"
-        new = e["text"].strip()
-        path = os.path.join(ROOT, "data", f"{char}_wickerman.txt")
-        old = []
-        if os.path.exists(path):
-            with open(path) as fh:
-                old = [b.strip() for b in re.split(r"\n=+\s*\n", fh.read().replace("\r", "")) if b.strip()]
-        keep = [b for b in old if slot(b) != slot(new)] + [new]
-        with open(path, "w") as fh:
-            fh.write("\n=====\n".join(keep) + "\n")
-        self.add_log(f"{char}: Wickerman {slot(new)} = {e.get('name')}")
-        return self.recalc_char(who)
-
     def _got_clip(self, _clip, text):
         now = time.monotonic()
         if not text or (text == self.last_clip and now - getattr(self, "_clip_t", 0) < 0.8):
@@ -892,7 +775,7 @@ class Companion:
             self.toast.show("?", name, e["price"])
         else:
             kind = " ".join(x for x in (e.get("rarity"), e.get("base") if e.get("base") != e.get("name") else "") if x)
-            self.toast.show("?", name, (kind + "  ·  " if kind else "") + "Ctrl+Shift+F11 to ask")
+            self.toast.show("?", name, kind or "no price")
 
     def league(self):
         return self.settings.get("league") or "Covens"
@@ -995,24 +878,6 @@ class Companion:
         except Exception as ex:
             self.toast.show("?", "Gem reader failed", str(ex)[:60])
 
-    def ask_latest(self, toast=False):
-        e = self.store.latest()
-        if not e:
-            notify("Nothing captured yet")
-            return
-        self.ask_about(e["id"])
-        if toast:
-            notify("Sent to Claude: " + (e.get("name") or "item"))
-
-    def ask_about(self, eid, question=""):
-        e = self.store.get(eid)
-        if not e:
-            return
-        rel = os.path.relpath(os.path.join(ITEMS, eid + ".txt") if e["kind"] == "item" else e["path"], ROOT)
-        what = f'the item "{e.get("name")}"' if e["kind"] == "item" else "this screenshot"
-        q = question.strip() or "Is it worth using or selling for us? Use the poe-advisor skill."
-        self.send_to_claude(f"[companion] Look at {what} ({rel}). {q}")
-
     # ---- misc
     def add_log(self, msg):
         self.log.insert(0, {"t": time.time(), "msg": msg})
@@ -1022,154 +887,14 @@ class Companion:
     def bump(self):
         self.version += 1
 
-    def board_version(self):
-        try:
-            m = max([os.path.getmtime(os.path.join(BOARD, f)) for f in os.listdir(BOARD)] + [os.path.getmtime(BOARD)])
-        except ValueError:
-            m = 0
-        return m
-
-    def run_bg(self, key, label, argv, after=None):
-        if key in self.busy:
-            return False
-        self.busy[key] = label
-        self.bump()
-
-        def work():
-            try:
-                p = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True, timeout=600)
-                out = (p.stdout + p.stderr).strip().splitlines()
-                self.add_log(f"{label}: " + (" | ".join(out[-4:]) if out else "done"))
-                if after:
-                    after()
-            except Exception as ex:
-                self.add_log(f"{label} failed: {ex}")
-            finally:
-                self.busy.pop(key, None)
-                self.bump()
-        threading.Thread(target=work, daemon=True).start()
-        return True
-
-    def refresh_char(self, who):
-        """Look at the PoB saves again. Doesn't contact pathofexile.com: PoB does the import, with its own registered login."""
-        char = CHARS[who]
-        save, newest = pob_file(char), pob_save.find_build(POB_BUILDS, char)
-        how = f'In Path of Building: Import/Export Build, import the character, then save the build as "{char}". This page updates by itself.'
-        if save:
-            msg = f"Showing {os.path.basename(save)}, saved {time.strftime('%b %d, %H:%M', time.localtime(os.path.getmtime(save)))}.\n\nFor newer data: {how}"
-        elif newest:
-            msg = f"The newest PoB save ({os.path.basename(newest)}) is older than the data shown here.\n\n{how}"
-        else:
-            msg = f"No PoB save for {char} yet.\n\n{how}"
-        self.bump()
-        return msg
-
-    def recalc_char(self, who):
-        char = CHARS[who]
-        return self.run_bg("recalc_" + who, f"PoB stats {char}",
-                           ["nice", "-n", "19", "bash", "-c",
-                            'cd tools/pob-headless/pob/src && LUA_PATH="../runtime/lua/?.lua;../runtime/lua/?/init.lua;./?.lua;;" '
-                            'LUA_CPATH="../../luautf8-src/?.so;;" ../../luajit-src/src/luajit ../../char_stats.lua '
-                            f'"$0" "$1" "$2"', os.path.join(ROOT, "data", f"{char}_items.json"),
-                            os.path.join(ROOT, "data", f"{char}_passives.json"), os.path.join(DATA, f"stats_{char}.json")])
-
-    def toggle_skill(self, who, gem, on):
-        """Switch a gem on/off for PoB (data/<char>_inactive_gems.txt, read by wickerman.lua), then recalc."""
-        char = CHARS.get(who)
-        gem = gem.strip()
-        if not char or not gem or "\n" in gem:
-            return False
-        path = os.path.join(ROOT, "data", f"{char}_inactive_gems.txt")
-        lines = []
-        if os.path.exists(path):
-            with open(path) as fh:
-                lines = fh.read().splitlines()
-        keep = [l for l in lines if l.split("#")[0].strip().lower() != gem.lower()]
-        if not on:
-            keep.append(gem)
-        if not any(l.startswith("#") for l in keep):
-            keep.insert(0, "# Gems socketed but not active in game (toggled from the dashboard)")
-        with open(path, "w") as fh:
-            fh.write("\n".join(keep) + "\n")
-        self.add_log(f"{char}: {gem} {'on' if on else 'off'} in PoB")
-        return self.recalc_char(who)
-
-    def chars_state(self):
-        out = {}
-        for who, char in CHARS.items():
-            save = pob_file(char)
-            if save:
-                d = SAVES.char(save, who, char)
-                d["plan"] = TREE.plan(char, [g["name"] for g in d["gear"]], SAVES.get(save)[2] if d.get("tree") else None)
-                out[who] = d
-                continue
-            d = {"who": who, "char": char}
-            f = os.path.join(ROOT, "data", f"{char}_items.json")
-            if os.path.exists(f):
-                d["pulled"] = os.path.getmtime(f)
-                try:
-                    with open(f) as fh:
-                        items = json.load(fh)
-                    c = items.get("character", {})
-                    d.update(level=c.get("level"), klass=c.get("class"), league=c.get("league"))
-                    gear = []
-                    for it in items.get("items", []):
-                        slot = it.get("inventoryId")
-                        if slot in ("MainInventory", "ExpandedMainInventory"):
-                            continue
-                        gear.append({"slot": slot, "name": " ".join(x for x in (it.get("name"), it.get("typeLine")) if x),
-                                     "frame": it.get("frameType"),
-                                     "mods": [m if isinstance(m, str) else m.get("description", "")
-                                              for k in ("implicitMods", "explicitMods", "craftedMods", "fracturedMods", "enchantMods")
-                                              for m in (it.get(k) or [])],
-                                     "gems": [g.get("typeLine") for g in (it.get("socketedItems") or [])]})
-                    order = ["Weapon", "Offhand", "Helm", "BodyArmour", "Gloves", "Boots", "Amulet", "Ring", "Ring2",
-                             "Belt", "Flask", "Weapon2", "Offhand2"]
-                    gear.sort(key=lambda g: order.index(g["slot"]) if g["slot"] in order else 99)
-                    d["gear"] = gear
-                except Exception as ex:
-                    d["error"] = str(ex)
-            sf = os.path.join(DATA, f"stats_{char}.json")
-            if os.path.exists(sf):
-                try:
-                    with open(sf) as fh:
-                        d["stats"] = json.load(fh)
-                    d["stats_time"] = os.path.getmtime(sf)
-                except Exception:
-                    pass
-            wf = os.path.join(ROOT, "data", f"{char}_wickerman.txt")
-            d["wickerman"] = os.path.exists(wf)
-            try:   # summary only; the drawing data comes from /api/tree/char when the tab needs it
-                t = TREE.char(char)
-                d["tree"] = pob_save.summary(t)
-                d["plan"] = TREE.plan(char, [g["name"] for g in d.get("gear", [])])
-            except Exception as ex:
-                d["tree_error"] = f"{type(ex).__name__}: {ex}"
-            out[who] = d
-        return out
-
-    def board_cards(self):
-        cards = []
-        for f in os.listdir(BOARD):
-            if f.endswith(".json"):
-                try:
-                    with open(os.path.join(BOARD, f)) as fh:
-                        c = json.load(fh)
-                    c["id"] = f[:-5]
-                    cards.append(c)
-                except Exception:
-                    pass
-        cards.sort(key=lambda c: (c.get("pinned", False), c.get("time", 0)), reverse=True)
-        return cards
-
     def state(self):
         with self.store.lock:
             items = list(self.store.entries[:200])
-        return {"capture": self.capture, "items": items, "board": self.board_cards(), "chars": self.chars_state(),
+        return {"capture": self.capture, "items": items,
                 "busy": self.busy, "log": self.log, "hotkeys": HOTKEYS, "hotkeys_ok": self.hotkeys_ok,
                 "loc": {"calibrating": self.calibrating, "done": self.loc_calib.get("done", [])},
                 "session": self.session, "league": self.league(), "leagues": self.LEAGUES,
-                "filter": self.filter_state(), "overlay": self.overlay_state(), "pob_saves": True}
+                "filter": self.filter_state(), "overlay": self.overlay_state()}
 
     def overlay_state(self):
         t = self.toast
@@ -1211,27 +936,11 @@ class Handler(BaseHTTPRequestHandler):
                 fm = os.path.getmtime(filter_build.CONF)
             except OSError:
                 fm = 0
-            return self._send(200, {"v": APP.version + APP.store.version, "b": f"{APP.board_version()}:{fm}:{TREE.version()}:{SAVES.stamp(filter(None, map(pob_file, CHARS.values())))}", "w": w})
+            return self._send(200, {"v": APP.version + APP.store.version, "b": f"{fm}", "w": w})
         if u.path == "/api/filter/meta":
             return self._send(200, APP.filter_meta())
         if u.path == "/api/state":
             return self._send(200, APP.state())
-        if u.path == "/api/tree":
-            return self._send(200, TREE.static()) if os.path.exists(TREE.file) else self._send(404, {"error": "no tree data"})
-        if u.path == "/api/tree/char":
-            char = CHARS.get(urllib.parse.parse_qs(u.query).get("who", [""])[0], "")
-            save = char and pob_file(char)
-            try:
-                t = SAVES.get(save)[2] if save else TREE.char(char)
-            except ValueError:
-                t = None
-            return self._send(200, t) if t else self._send(404, {"error": "no passives on file"})
-        if u.path.startswith("/tree-img/"):
-            p = TREE.sprite(os.path.basename(u.path))
-            if p:
-                with open(p, "rb") as fh:
-                    return self._send(200, fh.read(), "image/jpeg" if p.endswith(".jpg") else "image/png")
-            return self._send(404, "nope", "text/plain")
         if u.path.startswith("/shots/"):
             p = os.path.join(SHOTS, os.path.basename(u.path))
             if os.path.exists(p):
@@ -1241,7 +950,7 @@ class Handler(BaseHTTPRequestHandler):
         name = "index.html" if u.path in ("/", "") else os.path.basename(u.path)
         p = os.path.join(WEB, name)
         if os.path.exists(p):
-            ctype = {"html": "text/html", "js": "application/javascript", "css": "text/css"}.get(name.rsplit(".", 1)[-1], "text/plain")
+            ctype = {"html": "text/html", "js": "application/javascript", "css": "text/css", "svg": "image/svg+xml"}.get(name.rsplit(".", 1)[-1], "text/plain")
             with open(p, "rb") as fh:
                 return self._send(200, fh.read(), ctype + "; charset=utf-8")
         self._send(404, "not found", "text/plain")
@@ -1262,27 +971,8 @@ class Handler(BaseHTTPRequestHandler):
             GLib.idle_add(lambda: (APP.set_capture(body.get("on", not APP.capture)), False)[1])
         elif path == "/api/shot":
             APP.screenshot()
-        elif path == "/api/ask":
-            if body.get("id"):
-                APP.ask_about(body["id"], body.get("question", ""))
-            elif body.get("text"):
-                APP.send_to_claude(body["text"], submit=body.get("submit", True))
-        elif path == "/api/delete":
-            APP.store.delete(body.get("id", ""))
-        elif path == "/api/board/delete":
-            p = os.path.join(BOARD, os.path.basename(body.get("id", "")) + ".json")
-            if os.path.exists(p):
-                os.remove(p)
-        elif path == "/api/refresh":
-            r["msg"] = APP.refresh_char(body["who"]) if body.get("who") in CHARS else "Unknown character."
-        elif path == "/api/recalc":
-            r["started"] = body.get("who") in CHARS and APP.recalc_char(body["who"])
-        elif path == "/api/skill_toggle":
-            r["started"] = APP.toggle_skill(body.get("who", ""), body.get("gem", ""), bool(body.get("on")))
         elif path == "/api/loc/calibrate":
             GLib.idle_add(lambda: (APP.set_calibrating(body.get("which")), False)[1])
-        elif path == "/api/wickerman":
-            r["started"] = APP.save_wickerman(body.get("id", ""), body.get("who", ""))
         elif path == "/api/item/qty":
             try:
                 APP.store.update(body.get("id", ""), qty=max(1, min(9999, int(body.get("qty", 1)))))

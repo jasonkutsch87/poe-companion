@@ -1,4 +1,4 @@
--- Runs Path of Building's calculator without its window. Loaded by pob_host.py, with the PoB folder as the current folder.
+-- Runs Path of Building's calculator without its window, with the PoB folder as the current folder. Used by the website (site/engine/build_data.py).
 -- Works with an installed PoB (Windows) and with our own download of the same files. PoB: MIT licence, (c) David Gowor and contributors.
 -- The PoB folder is only read: writing, deleting, starting programs and PoB's own settings file (it holds the GGG login) are blocked.
 local missing = {}

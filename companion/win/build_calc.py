@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Developer tool: package Path of Building's calculator as a separate download, for players who don't have PoB.
+"""Developer tool: package Path of Building's calculator for the website (companion/site).
 
   python3 -I companion/win/build_calc.py v2.69.0      (a PoB release tag, fetched into tools/pob-headless/pob)
 
-Writes dist/calc/*.zip and companion/win/calc.json (version, sizes, checksums: the app only accepts these exact files).
-Publish them with publish_calc.sh. core = the whole calculator. The biggest timeless jewel tables are separate files, downloaded
+Writes dist/calc/*.zip and companion/win/calc.json (version, sizes, checksums).
+The website's build_data.py turns them into companion/site/data. core = the whole calculator. The biggest timeless jewel tables are separate files, downloaded
 only when a build uses that jewel. PoB is MIT licensed (LICENSE.md is in the package, with the licences of the parts it uses).
 """
 import hashlib, io, json, os, re, shutil, subprocess, sys, tarfile, zipfile

@@ -19,7 +19,7 @@ cp -r "$PY" "$OUT/python"
   find . -name __pycache__ -type d -prune -exec rm -rf {} + )
 
 # The app: same web page as the Linux companion, plus the two tools it imports
-cp companion_win.py ai_chat.py setup_scan.py bases.json icon.ico ../VERSION ../char_tree.py ../pob_save.py ../tree_data.json.gz ../pob_host.py ../pob_host.lua calc.py calc.json ../gem_ocr.py "$OUT/app/"
+cp companion_win.py setup_scan.py bases.json icon.ico ../VERSION ../gem_ocr.py "$OUT/app/"
 cp -r ../web "$OUT/app/web"
 cp ../../tools/poe_price.py ../../tools/filter_build.py "$OUT/app/tools/"
 cp launcher.py "$OUT/"
